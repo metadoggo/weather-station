@@ -98,7 +98,10 @@ fn main() -> anyhow::Result<()> {
             libc::time(&mut now);
         }
         if now > 1700000000 {
-            info!("SNTP time successfully synchronized from timeserver (epoch: {})", now);
+            info!(
+                "SNTP time successfully synchronized from timeserver (epoch: {})",
+                now
+            );
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -243,7 +246,13 @@ fn main() -> anyhow::Result<()> {
             let anim_tick = (second_counter / 2) as usize;
 
             // Render active panel onto the 96x32 matrix buffer
-            render_frame_96x32(&mut matrix_buffer, &current_info, &slots, panel_index, anim_tick);
+            render_frame_96x32(
+                &mut matrix_buffer,
+                &current_info,
+                &slots,
+                panel_index,
+                anim_tick,
+            );
 
             // Apply software brightness scaling directly to pixel buffer
             matrix_buffer.apply_brightness(target_brightness);

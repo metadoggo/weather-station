@@ -25,9 +25,13 @@ fn render_current_info_panel(
     tick: usize,
 ) {
     let curr_temp = now_slot.map(|s| s.forecast.temp_c).unwrap_or(15.0);
-    let curr_cond = now_slot.map(|s| s.forecast.condition()).unwrap_or(WeatherCondition::PartlyCloudy);
+    let curr_cond = now_slot
+        .map(|s| s.forecast.condition())
+        .unwrap_or(WeatherCondition::PartlyCloudy);
     let curr_is_night = now_slot.map(|s| s.is_night).unwrap_or(false);
-    let curr_wind_speed = now_slot.map(|s| s.forecast.wind_speed_mph.round() as i32).unwrap_or(8);
+    let curr_wind_speed = now_slot
+        .map(|s| s.forecast.wind_speed_mph.round() as i32)
+        .unwrap_or(8);
     let curr_wind_dir = now_slot.map(|s| s.forecast.wind_dir_deg).unwrap_or(210.0);
 
     // =========================================================================
@@ -42,8 +46,20 @@ fn render_current_info_panel(
     let total_date_w = day_w + 4 + date_w;
     let date_start_x = ((59 - total_date_w) / 2).max(1);
 
-    draw_text_2x(buf, &info.day_str, date_start_x, 2, Rgb888::new(255, 195, 30)); // Amber
-    draw_text_2x(buf, &info.date_day_str, date_start_x + day_w + 4, 2, Rgb888::new(255, 255, 255)); // White
+    draw_text_2x(
+        buf,
+        &info.day_str,
+        date_start_x,
+        2,
+        Rgb888::new(255, 195, 30),
+    ); // Amber
+    draw_text_2x(
+        buf,
+        &info.date_day_str,
+        date_start_x + day_w + 4,
+        2,
+        Rgb888::new(255, 255, 255),
+    ); // White
 
     // 2. Live Digital Clock (y: 12..20, Arial 9px): e.g. "17:40"
     let display_time = if info.colon_blink {
@@ -80,7 +96,6 @@ fn render_current_info_panel(
     // Full-height Vertical Card Divider between left text column and right icon column
     buf.draw_vline(59, 0, 31, Rgb888::new(25, 40, 60));
 
-
     // =========================================================================
     // RIGHT COLUMN (Cols 60..95, full display height y: 0..31):
     // 32x32 Full-Height High-Res Animated Weather Icon (spans entire display height)
@@ -97,11 +112,7 @@ fn render_current_info_panel(
 ///   1. Rain amount solid bar graph (20% brightness)
 ///   2. Rain chance line graph (40% brightness)
 ///   3. Wind direction/speed, Temperature, Weather Condition icons (100% full brightness)
-fn render_unified_charts_panel(
-    buf: &mut MatrixBuffer,
-    chart_slots: &[ForecastSlot],
-    tick: usize,
-) {
+fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSlot], tick: usize) {
     let col_centers = [9, 28, 48, 67, 86];
 
     // Top Row (y: 1..5): Time labels for each of the 5 columns
@@ -109,7 +120,8 @@ fn render_unified_charts_panel(
         let x_center = col_centers[i];
         if let Some(slot) = chart_slots.get(i) {
             let label = slot.label.to_ascii_uppercase();
-            draw_text_centered(buf, &label, x_center, 1, Rgb888::new(255, 215, 80)); // Warm gold
+            draw_text_centered(buf, &label, x_center, 1, Rgb888::new(255, 215, 80));
+        // Warm gold
         } else {
             draw_text_centered(buf, "--", x_center, 1, Rgb888::new(70, 95, 120));
         }
@@ -117,48 +129,43 @@ fn render_unified_charts_panel(
 
     // =========================================================================
     // LAYER 1: Precipitation Bar Chart
-    // (Solid columns rising from the bottom with glowing caps indicating rain/snow)
+    // (Solid columns rising from the bottom indicating precipitation amount)
     // Height depends strictly on precipitation amount (precip_mm)
+    // Always uses the same dimmed precipitation bar colour across all slots
     // =========================================================================
+    let bar_color = Rgb888::new(25, 56, 107);
+    // let cap_color = Rgb888::new(24, 76, 130);
+
     for i in 0..5 {
         if let Some(slot) = chart_slots.get(i) {
             let x_center = col_centers[i];
             let precip_mm = slot.forecast.precip_mm;
-            let is_snow = slot.forecast.is_snow();
 
-            // Determine bar height and colors based ONLY on precipitation amount (mm)
-            let (bar_height, bar_color, cap_color) = if is_snow {
-                if precip_mm >= 2.5 {
-                    (20, Rgb888::new(45, 65, 95), Rgb888::new(225, 245, 255)) // Heavy snow (>=2.5mm): 20px high, cool slate + crystalline white cap
-                } else if precip_mm >= 1.0 {
-                    (14, Rgb888::new(35, 50, 75), Rgb888::new(180, 220, 255)) // Moderate snow (>=1.0mm): 14px high, slate + frosty cyan cap
-                } else if precip_mm >= 0.2 {
-                    (8, Rgb888::new(25, 40, 60), Rgb888::new(150, 195, 240))  // Light snow / flurries (>=0.2mm): 8px high, slate blue + soft ice cap
-                } else if precip_mm > 0.0 {
-                    (4, Rgb888::new(20, 32, 50), Rgb888::new(130, 175, 220))  // Trace flurries (>0mm): 4px high
-                } else {
-                    (0, Rgb888::new(0, 0, 0), Rgb888::new(0, 0, 0))
-                }
-            } else if precip_mm >= 2.5 {
-                (20, Rgb888::new(10, 80, 160), Rgb888::new(50, 220, 255)) // Heavy rain (>=2.5mm): 20px high, royal blue + electric cyan cap
-            } else if precip_mm >= 1.0 {
-                (14, Rgb888::new(8, 60, 130), Rgb888::new(0, 180, 245))  // Moderate rain (>=1.0mm): 14px high, medium blue + cyan cap
-            } else if precip_mm >= 0.2 {
-                (8, Rgb888::new(5, 45, 100), Rgb888::new(0, 140, 220))   // Light rain/drizzle (>=0.2mm): 8px high, deep navy + bright blue cap
-            } else if precip_mm > 0.0 {
-                (4, Rgb888::new(4, 30, 70), Rgb888::new(0, 110, 180))    // Trace drizzle (>0mm): 4px high
+            let bar_w = 14;
+            let bar_x = x_center - 7;
+
+            // Height communicates amount (mm)
+            let bar_height = if precip_mm >= 2.0 {
+                20
+            } else if precip_mm >= 0.8 {
+                14
+            } else if precip_mm >= 0.25 {
+                10
+            } else if precip_mm >= 0.05 {
+                6
             } else {
-                (0, Rgb888::new(0, 0, 0), Rgb888::new(0, 0, 0))
+                0
             };
 
             if bar_height > 0 {
-                let bar_w = 14;
-                let bar_x = x_center - 7;
                 let bar_y = 32 - bar_height;
                 // Bar body
                 buf.fill_rect(bar_x, bar_y, bar_w, bar_height, bar_color);
-                // Luminous top cap for crisp visibility
-                buf.draw_hline(bar_x, bar_x + bar_w - 1, bar_y, cap_color);
+                // Subtle top cap for crisp edge definition
+                // buf.draw_hline(bar_x, bar_x + bar_w - 1, bar_y, cap_color);
+            } else {
+                // Subtle 1px baseline indicator for dry slots so the bottom chart axis is grounded
+                buf.draw_hline(bar_x, bar_x + bar_w - 1, 31, Rgb888::new(18, 38, 62));
             }
         }
     }
@@ -244,13 +251,18 @@ fn render_unified_charts_panel(
             let arrow_x = x_center - (total_wind_w / 2);
             let arrow_y = 23;
 
-            draw_wind_arrow(buf, arrow_x, arrow_y, slot.forecast.wind_dir_deg, wind_color);
+            draw_wind_arrow(
+                buf,
+                arrow_x,
+                arrow_y,
+                slot.forecast.wind_dir_deg,
+                wind_color,
+            );
             draw_text(buf, &speed_str, arrow_x + 6, arrow_y, wind_color);
         } else {
             draw_text_centered(buf, "...", x_center, 16, Rgb888::new(50, 75, 100));
         }
     }
-
 }
 
 /// Renders the rotating weather station display for the 96x32 LED matrix:
@@ -279,4 +291,3 @@ pub fn render_frame_96x32(
         _ => render_unified_charts_panel(buf, chart_slots, tick),
     }
 }
-

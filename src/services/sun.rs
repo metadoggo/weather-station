@@ -3,20 +3,20 @@ use std::f64::consts::PI;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaylightPhase {
     Day,                  // Sun >= 0° -> 100%
-    CivilTwilight,        // -6° <= Sun < 0° -> 70%
-    NauticalTwilight,     // -12° <= Sun < -6° -> 40%
-    AstronomicalTwilight, // -18° <= Sun < -12° -> 10%
-    Night,                // Sun < -18° -> 0%
+    CivilTwilight,        // -6° <= Sun < 0° -> 80%
+    NauticalTwilight,     // -12° <= Sun < -6° -> 60%
+    AstronomicalTwilight, // -18° <= Sun < -12° -> 40%
+    Night,                // Sun < -18° -> 17%
 }
 
 impl DaylightPhase {
     pub fn target_brightness_pct(&self) -> u8 {
         match self {
             DaylightPhase::Day => 100,
-            DaylightPhase::CivilTwilight => 70,
-            DaylightPhase::NauticalTwilight => 40,
-            DaylightPhase::AstronomicalTwilight => 10,
-            DaylightPhase::Night => 0,
+            DaylightPhase::CivilTwilight => 80,
+            DaylightPhase::NauticalTwilight => 60,
+            DaylightPhase::AstronomicalTwilight => 40,
+            DaylightPhase::Night => 17,
         }
     }
 
@@ -84,10 +84,10 @@ pub fn calculate_solar_elevation(lat_deg: f64, lon_deg: f64, epoch_sec: i64) -> 
 
 /// Evaluates the current daylight phase and brightness based on solar elevation angle:
 /// - >= 0°: Day (100% full brightness)
-/// - -6°..0°: Civil twilight (70%)
-/// - -12°..-6°: Nautical twilight (40%)
-/// - -18°..-12°: Astronomical twilight (10%)
-/// - < -18°: Night (0% off)
+/// - -6°..0°: Civil twilight (80%)
+/// - -12°..-6°: Nautical twilight (60%)
+/// - -18°..-12°: Astronomical twilight (40%)
+/// - < -18°: Night (17% min brightness)
 pub fn get_daylight_phase(lat_deg: f64, lon_deg: f64, epoch_sec: i64) -> (DaylightPhase, f64) {
     let elev = calculate_solar_elevation(lat_deg, lon_deg, epoch_sec);
     let phase = if elev >= 0.0 {
@@ -111,13 +111,13 @@ mod tests {
     #[test]
     fn test_daylight_phase_brightness() {
         assert_eq!(DaylightPhase::Day.target_brightness_pct(), 100);
-        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 70);
-        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 40);
+        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 80);
+        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 60);
         assert_eq!(
             DaylightPhase::AstronomicalTwilight.target_brightness_pct(),
-            10
+            40
         );
-        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 0);
+        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 17);
     }
 
     #[test]
