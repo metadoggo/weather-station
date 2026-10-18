@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use embedded_graphics::pixelcolor::Rgb888;
 use embedded_graphics::prelude::RgbColor;
 
@@ -59,24 +58,6 @@ impl MatrixBuffer {
         }
     }
 
-    #[inline]
-    pub fn blend_pixel(&mut self, x: i32, y: i32, color: Rgb888, alpha: u8) {
-        if alpha == 0 {
-            return;
-        }
-        if alpha == 255 {
-            self.set_pixel(x, y, color);
-            return;
-        }
-        if x >= 0 && x < self.width as i32 && y >= 0 && y < self.height as i32 {
-            let idx = (y as usize * self.width + x as usize) * 3;
-            let a = alpha as u32;
-            let inv_a = 255 - a;
-            self.pixels[idx] = ((self.pixels[idx] as u32 * inv_a + color.r() as u32 * a) / 255) as u8;
-            self.pixels[idx + 1] = ((self.pixels[idx + 1] as u32 * inv_a + color.g() as u32 * a) / 255) as u8;
-            self.pixels[idx + 2] = ((self.pixels[idx + 2] as u32 * inv_a + color.b() as u32 * a) / 255) as u8;
-        }
-    }
 
     pub fn draw_vline(&mut self, x: i32, y0: i32, y1: i32, color: Rgb888) {
         let (min_y, max_y) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
@@ -99,4 +80,29 @@ impl MatrixBuffer {
             }
         }
     }
+
+    pub fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, color: Rgb888) {
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+
+        loop {
+            self.set_pixel(x0, y0, color);
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
 }
+

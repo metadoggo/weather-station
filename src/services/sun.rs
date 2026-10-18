@@ -1,4 +1,3 @@
-use log::*;
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,10 +13,10 @@ impl DaylightPhase {
     pub fn target_brightness_pct(&self) -> u8 {
         match self {
             DaylightPhase::Day => 100,
-            DaylightPhase::CivilTwilight => 80,
-            DaylightPhase::NauticalTwilight => 50,
-            DaylightPhase::AstronomicalTwilight => 20,
-            DaylightPhase::Night => 10,
+            DaylightPhase::CivilTwilight => 70,
+            DaylightPhase::NauticalTwilight => 40,
+            DaylightPhase::AstronomicalTwilight => 10,
+            DaylightPhase::Night => 0,
         }
     }
 
@@ -112,13 +111,13 @@ mod tests {
     #[test]
     fn test_daylight_phase_brightness() {
         assert_eq!(DaylightPhase::Day.target_brightness_pct(), 100);
-        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 80);
-        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 50);
+        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 70);
+        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 40);
         assert_eq!(
             DaylightPhase::AstronomicalTwilight.target_brightness_pct(),
-            20
+            10
         );
-        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 10);
+        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 0);
     }
 
     #[test]

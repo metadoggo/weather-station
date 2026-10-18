@@ -10,12 +10,14 @@ use crate::services::{HourlyForecast, WeatherCondition, WeatherData};
 #[derive(Debug, Clone)]
 pub struct TomorrowSchoolSummary {
     pub max_temp_c: f32,
-    pub max_rain_prob: u8,
-    pub max_rain_mm: f32,
+    pub max_precip_prob: u8,
+    pub max_precip_mm: f32,
     pub max_wind_mph: f32,
     pub wind_dir_deg: f32,
     pub dominant_condition: WeatherCondition,
 }
+
+
 
 pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolSummary {
     // School hours: 8am (08:00) to 5pm (17:00) inclusive
@@ -28,8 +30,8 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
     if school_entries.is_empty() {
         return TomorrowSchoolSummary {
             max_temp_c: 18.0,
-            max_rain_prob: 20,
-            max_rain_mm: 0.0,
+            max_precip_prob: 20,
+            max_precip_mm: 0.0,
             max_wind_mph: 9.0,
             wind_dir_deg: 220.0,
             dominant_condition: WeatherCondition::PartlyCloudy,
@@ -37,8 +39,8 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
     }
 
     let mut max_temp: f32 = -100.0;
-    let mut max_rain_prob: u8 = 0;
-    let mut max_rain_mm: f32 = 0.0;
+    let mut max_precip_prob: u8 = 0;
+    let mut max_precip_mm: f32 = 0.0;
     let mut max_wind_mph: f32 = 0.0;
     let mut max_wind_dir: f32 = 210.0;
 
@@ -55,11 +57,11 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
         if e.temp_c > max_temp {
             max_temp = e.temp_c;
         }
-        if e.rain_prob > max_rain_prob {
-            max_rain_prob = e.rain_prob;
+        if e.precip_prob > max_precip_prob {
+            max_precip_prob = e.precip_prob;
         }
-        if e.rain_mm > max_rain_mm {
-            max_rain_mm = e.rain_mm;
+        if e.precip_mm > max_precip_mm {
+            max_precip_mm = e.precip_mm;
         }
         if e.wind_speed_mph > max_wind_mph {
             max_wind_mph = e.wind_speed_mph;
@@ -101,8 +103,8 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
 
     TomorrowSchoolSummary {
         max_temp_c: max_temp,
-        max_rain_prob,
-        max_rain_mm,
+        max_precip_prob,
+        max_precip_mm,
         max_wind_mph,
         wind_dir_deg: max_wind_dir,
         dominant_condition,
@@ -178,18 +180,26 @@ pub fn render_frame_64x20(
                 // Divider line (y: 0..19, full height)
                 buf.draw_vline(37, 0, 19, divider_color);
 
-                // 3. Right Column: Rain Chance (Line 1, y: 0) + Wind (Line 2, y: 10)
-                let rain_color = if slot.forecast.rain_prob > 50 {
+                // 3. Right Column: Precipitation Chance (Line 1, y: 0) + Wind (Line 2, y: 10)
+                let prob = slot.forecast.precip_prob;
+                let is_snow = slot.forecast.is_snow();
+                let precip_color = if is_snow {
+                    if prob > 50 {
+                        Rgb888::new(210, 240, 255) // Frosty crystalline white
+                    } else {
+                        Rgb888::new(160, 205, 240)
+                    }
+                } else if prob > 50 {
                     Rgb888::new(0, 210, 255)
                 } else {
                     Rgb888::new(130, 215, 255)
                 };
-                let rain_str = if slot.forecast.rain_prob >= 100 {
+                let precip_str = if prob >= 100 {
                     "99%".to_string()
                 } else {
-                    format!("{}%", slot.forecast.rain_prob)
+                    format!("{}%", prob)
                 };
-                draw_text_2x(buf, &rain_str, 39, 0, rain_color);
+                draw_text_2x(buf, &precip_str, 39, 0, precip_color);
 
                 let wind_color = Rgb888::new(160, 205, 235);
                 draw_wind_arrow(buf, 39, 12, slot.forecast.wind_dir_deg, wind_color);
@@ -222,18 +232,26 @@ pub fn render_frame_64x20(
                 // Divider line (y: 0..19)
                 buf.draw_vline(37, 0, 19, divider_color);
 
-                // 3. Right Column: Rain Chance (Line 1, y: 0) + Wind (Line 2, y: 10)
-                let rain_color = if slot.forecast.rain_prob > 50 {
+                // 3. Right Column: Precipitation Chance (Line 1, y: 0) + Wind (Line 2, y: 10)
+                let prob = slot.forecast.precip_prob;
+                let is_snow = slot.forecast.is_snow();
+                let precip_color = if is_snow {
+                    if prob > 50 {
+                        Rgb888::new(210, 240, 255)
+                    } else {
+                        Rgb888::new(160, 205, 240)
+                    }
+                } else if prob > 50 {
                     Rgb888::new(0, 210, 255)
                 } else {
                     Rgb888::new(130, 215, 255)
                 };
-                let rain_str = if slot.forecast.rain_prob >= 100 {
+                let precip_str = if prob >= 100 {
                     "99%".to_string()
                 } else {
-                    format!("{}%", slot.forecast.rain_prob)
+                    format!("{}%", prob)
                 };
-                draw_text_2x(buf, &rain_str, 39, 0, rain_color);
+                draw_text_2x(buf, &precip_str, 39, 0, precip_color);
 
                 let wind_color = Rgb888::new(160, 205, 235);
                 draw_wind_arrow(buf, 39, 12, slot.forecast.wind_dir_deg, wind_color);
@@ -259,18 +277,26 @@ pub fn render_frame_64x20(
             // Divider line (y: 0..19)
             buf.draw_vline(37, 0, 19, divider_color);
 
-            // 3. Right Column: Peak Rain Chance (Line 1, y: 0) + Peak Wind (Line 2, y: 10)
-            let rain_color = if tomorrow_summary.max_rain_prob > 50 {
-                Rgb888::new(0, 210, 255) // Electric rain cyan
+            // 3. Right Column: Peak Precipitation Chance (Line 1, y: 0) + Peak Wind (Line 2, y: 10)
+            let prob = tomorrow_summary.max_precip_prob;
+            let is_snow = matches!(tomorrow_summary.dominant_condition, WeatherCondition::Snow);
+            let precip_color = if is_snow {
+                if prob > 50 {
+                    Rgb888::new(210, 240, 255)
+                } else {
+                    Rgb888::new(160, 205, 240)
+                }
+            } else if prob > 50 {
+                Rgb888::new(0, 210, 255)
             } else {
                 Rgb888::new(130, 215, 255)
             };
-            let rain_str = if tomorrow_summary.max_rain_prob >= 100 {
+            let precip_str = if prob >= 100 {
                 "99%".to_string()
             } else {
-                format!("{}%", tomorrow_summary.max_rain_prob)
+                format!("{}%", prob)
             };
-            draw_text_2x(buf, &rain_str, 39, 0, rain_color);
+            draw_text_2x(buf, &precip_str, 39, 0, precip_color);
 
             let wind_color = Rgb888::new(160, 205, 235);
             draw_wind_arrow(buf, 39, 12, tomorrow_summary.wind_dir_deg, wind_color);

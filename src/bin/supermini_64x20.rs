@@ -27,7 +27,7 @@ const MONTHS: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
 ];
 
-fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, String, u8) {
+fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, String, u8, u8) {
     let mut now: libc::time_t = 0;
     unsafe {
         libc::time(&mut now);
@@ -48,8 +48,9 @@ fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, Str
     let date_mon_str = MONTHS[mon_idx].to_string();
     let time_str = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
     let hour = tm.tm_hour as u8;
+    let sec = tm.tm_sec as u8;
 
-    (day_str, date_day_str, date_mon_str, time_str, hour)
+    (day_str, date_day_str, date_mon_str, time_str, hour, sec)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -83,15 +84,28 @@ fn main() -> anyhow::Result<()> {
     let local_ip = wifi_mgr.ip_address.clone();
     info!("Wi-Fi connection established. Local IP: {}", local_ip);
 
-    // 4. Initialize SNTP for live time synchronization
+    // 4. Initialize SNTP for live time synchronization with authoritative timeservers
     let sntp_conf = SntpConf {
-        servers: ["pool.ntp.org"],
+        servers: ["time.google.com"],
         ..Default::default()
     };
     let _sntp = EspSntp::new(&sntp_conf)?;
-    info!("SNTP time client initialized");
+    info!("SNTP time client initialized with time.google.com");
 
-    // 5. Resolve location via IP-API (with Central London fallback)
+    // Wait for SNTP initial sync (up to 5 seconds)
+    for _ in 0..50 {
+        let mut now: libc::time_t = 0;
+        unsafe {
+            libc::time(&mut now);
+        }
+        if now > 1700000000 {
+            info!("SNTP time successfully synchronized from timeserver (epoch: {})", now);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 5. Load configured default geolocation (latitude/longitude from config)
     let location = Arc::new(resolve_location());
 
     // 6. Initialize weather store with baseline school day data so screen displays immediately
@@ -146,7 +160,7 @@ fn main() -> anyhow::Result<()> {
             (guard.utc_offset_seconds, guard.clone())
         };
 
-        let (day_str, date_day_str, date_mon_str, time_str, current_hour) =
+        let (day_str, date_day_str, date_mon_str, time_str, current_hour, current_sec) =
             get_local_time_and_date(utc_offset);
 
         // Calculate solar elevation angle and daylight phase
@@ -190,8 +204,8 @@ fn main() -> anyhow::Result<()> {
         }
         was_connected = is_connected;
 
-        // Blinking colon every second (500ms loop, toggle on even second counts)
-        let colon_blink = (second_counter % 2) == 0;
+        // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
+        let colon_blink = (current_sec % 2) == 0;
 
         let current_info = CurrentInfo {
             day_str,

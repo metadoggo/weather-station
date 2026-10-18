@@ -1,9 +1,7 @@
 use std::time::Duration;
 use esp_idf_svc::http::client::{Configuration as HttpConfig, EspHttpConnection};
 use embedded_svc::http::client::Client;
-use embedded_svc::http::Headers;
 use embedded_svc::http::Method;
-use embedded_svc::io::Read;
 use log::*;
 
 pub fn sync_time_from_http_date(date_str: &str) {

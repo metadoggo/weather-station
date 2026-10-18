@@ -8,14 +8,16 @@ use esp_idf_svc::sntp::{EspSntp, SntpConf};
 use log::*;
 
 use school_weather_station::ble::{run_ble_central_task, BleBridge, BleCommand};
-use school_weather_station::config::station_96x32::{MATRIX_HEIGHT, MATRIX_WIDTH};
+use school_weather_station::config::station_96x32::{
+    MATRIX_HEIGHT, MATRIX_WIDTH, SCREEN_ROTATION_SECS,
+};
 use school_weather_station::config::WEATHER_REFRESH_SECS;
 use school_weather_station::services::{
     fetch_weather, get_daylight_phase, resolve_location, DaylightPhase, ExponentialBackoff,
     WeatherData,
 };
 use school_weather_station::weather::{
-    render_frame_96x32, select_timeline_slots, CurrentInfo, MatrixBuffer,
+    render_frame_96x32, select_8h_forecast_slots, CurrentInfo, MatrixBuffer,
 };
 use school_weather_station::wifi::WifiManager;
 
@@ -24,7 +26,7 @@ const MONTHS: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
 ];
 
-fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, String, u8) {
+fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, String, u8, u8) {
     let mut now: libc::time_t = 0;
     unsafe {
         libc::time(&mut now);
@@ -46,8 +48,9 @@ fn get_local_time_and_date(utc_offset_secs: i32) -> (String, String, String, Str
     let date_mon_str = MONTHS[mon_idx].to_string();
     let time_str = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
     let hour = tm.tm_hour as u8;
+    let sec = tm.tm_sec as u8;
 
-    (day_str, date_day_str, date_mon_str, time_str, hour)
+    (day_str, date_day_str, date_mon_str, time_str, hour, sec)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -80,15 +83,28 @@ fn main() -> anyhow::Result<()> {
     let local_ip = wifi_mgr.ip_address.clone();
     info!("Wi-Fi connection established. Local IP: {}", local_ip);
 
-    // 4. Initialize SNTP for live time synchronization
+    // 4. Initialize SNTP for live time synchronization with authoritative timeservers
     let sntp_conf = SntpConf {
-        servers: ["pool.ntp.org"],
+        servers: ["time.google.com"],
         ..Default::default()
     };
     let _sntp = EspSntp::new(&sntp_conf)?;
-    info!("SNTP time client initialized");
+    info!("SNTP time client initialized with time.google.com");
 
-    // 5. Resolve location via IP-API (with Central London fallback)
+    // Wait for SNTP initial sync (up to 5 seconds)
+    for _ in 0..50 {
+        let mut now: libc::time_t = 0;
+        unsafe {
+            libc::time(&mut now);
+        }
+        if now > 1700000000 {
+            info!("SNTP time successfully synchronized from timeserver (epoch: {})", now);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 5. Load configured default geolocation (latitude/longitude from config)
     let location = Arc::new(resolve_location());
 
     // 6. Initialize weather store with baseline school day data so columns display immediately
@@ -143,7 +159,7 @@ fn main() -> anyhow::Result<()> {
             (guard.utc_offset_seconds, guard.clone())
         };
 
-        let (day_str, date_day_str, date_mon_str, time_str, current_hour) =
+        let (day_str, date_day_str, date_mon_str, time_str, current_hour, current_sec) =
             get_local_time_and_date(utc_offset);
 
         // Calculate solar elevation angle and daylight phase
@@ -187,8 +203,8 @@ fn main() -> anyhow::Result<()> {
         }
         was_connected = is_connected;
 
-        // Blinking colon every second (500ms loop, toggle on even second counts)
-        let colon_blink = (second_counter % 2) == 0;
+        // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
+        let colon_blink = (current_sec % 2) == 0;
 
         let current_info = CurrentInfo {
             day_str,
@@ -198,11 +214,19 @@ fn main() -> anyhow::Result<()> {
             colon_blink,
         };
 
-        // Select timeline slots for Columns 1..4 (Slot 0 = NOW)
-        let slots = select_timeline_slots(&current_weather, current_hour);
+        // Extract minute for timeline forecasting
+        let minute = time_str[3..5].parse::<u8>().unwrap_or(0);
 
-        // Alternate rain display mode every 4 seconds (Phase 0: Rain %, Phase 1: Rain mm/rating)
-        let cycle_phase = ((second_counter / 4) % 2) as u8;
+        // Select timeline slots: Slot 0 = NOW, Slots 1..5 = 9-hour forecast window
+        // (First 3 columns: +1h hourly; Remaining 2 columns: +3h forecasts)
+        let slots = select_8h_forecast_slots(&current_weather, current_hour, minute);
+
+        // Rotate between Panel 0 (Current Info) and Panel 1 (Forecast Panel) every 8s
+        // (Loop delay is 500ms -> 2 ticks/sec -> SCREEN_ROTATION_SECS * 2 = 16 ticks per panel)
+        let ticks_per_panel = (SCREEN_ROTATION_SECS * 2) as u32;
+        let cycle_ticks = ticks_per_panel * 2;
+        let cycle_tick = second_counter % cycle_ticks;
+        let panel_index = if cycle_tick < ticks_per_panel { 0 } else { 1 };
 
         if target_brightness == 0 {
             // Night mode: clear frame buffer to black.
@@ -215,8 +239,11 @@ fn main() -> anyhow::Result<()> {
                 });
             }
         } else {
-            // Render the 4-column timeline display into the frame buffer
-            render_frame_96x32(&mut matrix_buffer, &current_info, &slots, cycle_phase);
+            // Animate weather icons at 1 fps (loop delay is 500ms -> 2 ticks/sec)
+            let anim_tick = (second_counter / 2) as usize;
+
+            // Render active panel onto the 96x32 matrix buffer
+            render_frame_96x32(&mut matrix_buffer, &current_info, &slots, panel_index, anim_tick);
 
             // Apply software brightness scaling directly to pixel buffer
             matrix_buffer.apply_brightness(target_brightness);
@@ -234,10 +261,12 @@ fn main() -> anyhow::Result<()> {
         let current_min = time_str[3..5].parse::<i32>().unwrap_or(-1);
         if current_min != last_minute {
             last_minute = current_min;
+            let panel_names = ["Current Info", "Unified Charts"];
             info!(
-                "[Station 96x32 Heartbeat] Time: {} | Day: {} | Sun: {:.1}° ({}) | Brightness: {}% | BLE: {}",
+                "[Station 96x32 Heartbeat] Time: {} | Day: {} | Panel: {} | Sun: {:.1}° ({}) | Brightness: {}% | BLE: {}",
                 time_str,
                 current_info.day_str,
+                panel_names[panel_index],
                 sun_elevation,
                 daylight_phase.name(),
                 target_brightness,

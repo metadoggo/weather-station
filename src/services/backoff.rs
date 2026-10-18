@@ -1,5 +1,4 @@
 use std::time::Duration;
-use log::*;
 
 /// Exponential backoff controller for resilient remote network operations.
 ///
@@ -57,42 +56,6 @@ impl ExponentialBackoff {
     }
 }
 
-/// Executes an operation with exponential backoff retries up to `max_attempts`.
-pub fn retry_with_backoff<T, F>(
-    op_name: &str,
-    mut backoff: ExponentialBackoff,
-    max_attempts: usize,
-    mut op: F,
-) -> anyhow::Result<T>
-where
-    F: FnMut() -> anyhow::Result<T>,
-{
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        match op() {
-            Ok(val) => {
-                backoff.success();
-                return Ok(val);
-            }
-            Err(e) => {
-                let delay = backoff.fail();
-                if attempt >= max_attempts {
-                    warn!(
-                        "[{}] Attempt {}/{} failed: {:?}. Maximum attempts reached.",
-                        op_name, attempt, max_attempts, e
-                    );
-                    return Err(e);
-                }
-                warn!(
-                    "[{}] Attempt {}/{} failed: {:?}. Retrying in {:?} (exponential backoff)...",
-                    op_name, attempt, max_attempts, e, delay
-                );
-                std::thread::sleep(delay);
-            }
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
