@@ -1,0 +1,43 @@
+[package]
+name = "school-weather-station"
+version = "0.1.0"
+edition = "2021"
+
+default-run = "school-weather-station"
+
+[lib]
+name = "school_weather_station"
+path = "src/lib.rs"
+
+[[bin]]
+name = "school-weather-station"
+path = "src/bin/station_96x32.rs"
+
+[[bin]]
+name = "supermini-weather-station"
+path = "src/bin/supermini_64x20.rs"
+
+[dependencies]
+esp-idf-hal = "0.45.2"
+esp-idf-sys = { version = "0.36.1", features = ["binstart"] }
+esp-idf-svc = { version = "0.51.0", features = ["alloc"] }
+esp32-nimble = "0.11.1"
+
+log = "0.4.29"
+anyhow = "1.0"
+crc32fast = "1.4"
+fdeflate = "0.3.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+embedded-graphics = "0.8.2"
+embedded-svc = { version = "0.28", default-features = false, features = ["alloc"] }
+libc = "0.2"
+
+[build-dependencies]
+embuild = { version = "0.32.0", features = ["espidf"] }
+
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+opt-level = "s"

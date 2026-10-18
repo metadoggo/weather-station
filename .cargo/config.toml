@@ -1,0 +1,18 @@
+[build]
+target = "riscv32imac-esp-espidf"
+
+[target.riscv32imac-esp-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32c6"
+CRATE_CC_NO_DEFAULTS = "1"
+IDF_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/esp-idf/v5.2.3"
+ESP_IDF_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/esp-idf/v5.2.3"
+IDF_TOOLS_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif"
+IDF_PYTHON_ENV_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/python_env/idf5.2_py3.9_env"
+PYTHON = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/python_env/idf5.2_py3.9_env/bin/python"

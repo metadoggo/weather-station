@@ -1,0 +1,64 @@
+# ESP32-C6 School Weather Station (iPixel 32×96 LED Matrix)
+
+A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)** that turns the microcontroller into a wireless smart **School Weather Station** displaying live local time, calendar, and hourly forecasts on an **iPixel 32×96 RGB LED matrix panel** via Bluetooth Low Energy (BLE Central).
+
+---
+
+## Features
+
+- **5-Column Pixel Layout (96 × 32 LEDs)**:
+  - **Column 0 (Current Info, 20px wide)**:
+    - Day of week (`THU`, amber)
+    - Date (`15 OCT`, soft cyan)
+    - Real-time Clock (`17:40`, electric green with live pulsing colon)
+  - **Columns 1–4 (4 Weather Forecast Slots, 19px wide each)**:
+    - Clean time headers (`5pm`, `7pm`, `10pm`, `8am`)
+    - 8×8 handcrafted pixel art weather condition icons (Clear/Sun, Partly Cloudy, Overcast, Rain, Heavy Rain, Thunderstorm, Snow, Fog)
+    - Temperature color-coded to thermal sensation (`<5°C` ice blue, `5–14°C` green, `15–22°C` amber, `>22°C` warm orange)
+    - Rain percentage (`10%`, `85%`) smoothly alternating with rain volume (`0.2m`, `2.4m`) and categorical rating (`SHWR`, `LGHT`, `DRIZ`, `HVY`, `DRY`)
+    - 5×5 vector directional wind arrow (rotating to 8 compass points `N, NE, E, SE, S, SW, W, NW`) + wind speed in mph
+- **Smart Active School-Day Window Rollover (8:00 AM – 10:00 PM)**:
+  - Displays forecasts covering the next 9 active hours.
+  - Automatically wraps past 10:00 PM directly into the next day starting at 8:00 AM (e.g. at 3:00 PM, 3 columns forecast today up to 10:00 PM and 1 column forecasts 8:00 AM tomorrow).
+  - Clean headers with no redundant text labels.
+- **100% Free Cloud APIs (No API Keys Required)**:
+  - **IP Geolocation**: Auto-detects location and timezone using `http://ip-api.com/json/` on startup. Falls back to Central London (`51.5074° N, -0.1278° W`) if offline.
+  - **Open-Meteo API**: Queries high-resolution hourly weather forecasts (`http://api.open-meteo.com/v1/forecast?...`).
+  - **SNTP Time Sync**: Syncs accurate local time via `pool.ntp.org`.
+- **Automatic 10-Minute Refresh**:
+  - Automatically fetches updated weather data every 10 minutes in the background.
+  - Clock and display tick locally every second.
+- **Direct BLE Central Stream**:
+  - Automatically discovers and connects to the iPixel controller advertising as `LED_BLE_...`.
+  - Streams frames using GATT Write-Without-Response without dropped packets.
+
+---
+
+## Flashing to ESP32-C6
+
+Connect your ESP32-C6 development board via USB:
+
+```bash
+cd /Users/huy/Workspace/Radiant/school-weather-station
+
+# Flash release build and open serial monitor
+./flash.sh
+```
+
+Or using `cargo +esp run --release`:
+
+```bash
+cargo +esp run --release
+```
+
+---
+
+## Configuration
+
+Settings can be edited in [src/config.rs](file:///Users/huy/Workspace/Radiant/school-weather-station/src/config.rs):
+
+- `WIFI_SSID` & `WIFI_PASS`: Wi-Fi credentials (configured for local network with SoftAP fallback).
+- `BLE_TARGET_NAME_PREFIX`: Default prefix is `"LED_BLE_"`.
+- `BLE_TARGET_ADDR_OVERRIDE`: Optional specific MAC address (leave empty to scan and connect automatically).
+- `WEATHER_REFRESH_SECS`: Refresh interval (default 600s = 10 minutes).
+- `DEFAULT_LATITUDE` & `DEFAULT_LONGITUDE`: Geolocation fallback coordinates (Central London).

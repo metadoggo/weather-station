@@ -1,0 +1,351 @@
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    mpsc::{Receiver, SyncSender},
+    Arc, Mutex,
+};
+use std::time::Duration;
+use esp32_nimble::{uuid128, utilities::BleUuid, BLEDevice, BLEScan};
+use esp_idf_svc::hal::task::block_on;
+use log::*;
+
+use crate::config::*;
+use crate::ipixel::protocol::*;
+
+const WRITE_CHAR_UUID: BleUuid = uuid128!("0000fa02-0000-1000-8000-00805f9b34fb");
+const NOTIFY_CHAR_UUID: BleUuid = uuid128!("0000fa03-0000-1000-8000-00805f9b34fb");
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub enum BleCommand {
+    RawPacket(Vec<u8>),
+    FrameRgb { rgb: Vec<u8>, width: usize, height: usize },
+    FramePng(Vec<u8>),
+    SetPower(bool),
+    SetBrightness(u8),
+    SetDiyMode(bool),
+}
+
+#[allow(dead_code)]
+pub struct BleStats {
+    pub is_connected: AtomicBool,
+    pub target_name: Mutex<String>,
+    pub target_addr: Mutex<String>,
+    pub frames_sent: AtomicU32,
+    pub chunks_sent: AtomicU32,
+    pub bytes_sent_kb: AtomicU32,
+    pub matrix_width: AtomicU32,
+    pub matrix_height: AtomicU32,
+}
+
+impl BleStats {
+    pub fn new(default_width: u32, default_height: u32) -> Self {
+        Self {
+            is_connected: AtomicBool::new(false),
+            target_name: Mutex::new(String::new()),
+            target_addr: Mutex::new(String::new()),
+            frames_sent: AtomicU32::new(0),
+            chunks_sent: AtomicU32::new(0),
+            bytes_sent_kb: AtomicU32::new(0),
+            matrix_width: AtomicU32::new(default_width),
+            matrix_height: AtomicU32::new(default_height),
+        }
+    }
+}
+
+impl Default for BleStats {
+    fn default() -> Self {
+        Self::new(0, 0)
+    }
+}
+
+pub struct BleBridge {
+    pub stats: Arc<BleStats>,
+    sender: SyncSender<BleCommand>,
+}
+
+impl BleBridge {
+    pub fn new(cmd_queue_depth: usize) -> (Self, Receiver<BleCommand>) {
+        Self::with_dimensions(cmd_queue_depth, 0, 0)
+    }
+
+    pub fn with_dimensions(
+        cmd_queue_depth: usize,
+        default_width: usize,
+        default_height: usize,
+    ) -> (Self, Receiver<BleCommand>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(cmd_queue_depth);
+        let stats = Arc::new(BleStats::new(default_width as u32, default_height as u32));
+        (Self { stats, sender: tx }, rx)
+    }
+
+    pub fn send_command(&self, cmd: BleCommand) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
+        self.sender.try_send(cmd)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.stats.is_connected.load(Ordering::Relaxed)
+    }
+
+    pub fn matrix_dimensions(&self) -> (usize, usize) {
+        (
+            self.stats.matrix_width.load(Ordering::Relaxed) as usize,
+            self.stats.matrix_height.load(Ordering::Relaxed) as usize,
+        )
+    }
+}
+
+/// Runs the BLE central scanning, connection, and chunk blasting loop
+pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
+    info!("Starting BLE Central task on ESP32-C6...");
+
+    let ble_device = BLEDevice::take();
+
+    loop {
+        info!("Scanning for iPixel displays (prefix: '{}')...", BLE_TARGET_NAME_PREFIX);
+        stats.is_connected.store(false, Ordering::SeqCst);
+
+        let target_device = block_on(async {
+            let mut scan = BLEScan::new();
+            scan.active_scan(true)
+                .interval(100)
+                .window(99)
+                .start(ble_device, 10000, |device, data| {
+                    let addr_str = device.addr().to_string();
+                    if !BLE_TARGET_ADDR_OVERRIDE.is_empty() && addr_str.eq_ignore_ascii_case(BLE_TARGET_ADDR_OVERRIDE) {
+                        info!("Found target device by explicit MAC address: {}", addr_str);
+                        return Some(*device);
+                    }
+
+                    if let Some(name) = data.name() {
+                        let name_bytes = &name[..];
+                        if name_bytes.starts_with(BLE_TARGET_NAME_PREFIX.as_bytes()) {
+                            let name_str = String::from_utf8_lossy(name_bytes);
+                            info!("Discovered matching iPixel device: '{}' ({})", name_str, addr_str);
+                            return Some(*device);
+                        }
+                    }
+                    None
+                })
+                .await
+        });
+
+        let target_device = match target_device {
+            Ok(Some(dev)) => dev,
+            Ok(None) => {
+                warn!("Scan completed with no matching iPixel devices found. Retrying in 2 seconds...");
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            Err(e) => {
+                error!("BLE scan error: {:?}. Retrying in 2 seconds...", e);
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+
+        let addr = target_device.addr();
+        let addr_str = addr.to_string();
+        info!("Connecting to target iPixel display at {}...", addr_str);
+
+        let mut client = ble_device.new_client();
+        client.on_connect(|client| {
+            info!("BLE connected! Requesting low-latency connection parameters (15ms interval)...");
+            // 12 * 1.25ms = 15ms min interval, 24 * 1.25ms = 30ms max interval, 0 latency, 400 * 10ms = 4s timeout
+            if let Err(e) = client.update_conn_params(12, 24, 0, 400) {
+                warn!("Failed to update connection parameters: {:?}", e);
+            }
+        });
+
+        let connect_res = block_on(async {
+            client.connect(&addr).await
+        });
+
+        if let Err(e) = connect_res {
+            error!("Failed to connect to {}: {:?}. Retrying...", addr_str, e);
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+
+        info!("Connected to {} successfully! Discovering GATT services...", addr_str);
+
+        // Update stats
+        stats.is_connected.store(true, Ordering::SeqCst);
+        *stats.target_addr.lock().unwrap() = addr_str.clone();
+
+        let run_res = block_on(async {
+            let negotiated_mtu = client.desc().map(|d| d.mtu()).unwrap_or(23);
+            let chunk_size = (negotiated_mtu.saturating_sub(3) as usize).clamp(20, 240);
+            info!("Negotiated BLE MTU: {} -> Using GATT chunk size: {} bytes", negotiated_mtu, chunk_size);
+
+            // Find write and notify characteristics across discovered services
+            let mut write_char_opt = None;
+            let mut notify_char_opt = None;
+
+            let services = client.get_services().await?;
+            for service in services {
+                let characteristics = match service.get_characteristics().await {
+                    Ok(chars) => chars,
+                    Err(_) => continue,
+                };
+
+                for chr in characteristics {
+                    if chr.uuid() == WRITE_CHAR_UUID {
+                        write_char_opt = Some(chr);
+                    } else if chr.uuid() == NOTIFY_CHAR_UUID {
+                        notify_char_opt = Some(chr);
+                    }
+                }
+            }
+
+            let write_char = match write_char_opt {
+                Some(c) => c,
+                None => {
+                    anyhow::bail!("Write characteristic {} not found on peripheral", UUID_WRITE_CHAR);
+                }
+            };
+
+            info!("Found Write Characteristic: {} (properties: {:?})", UUID_WRITE_CHAR, write_char.properties());
+
+            if let Some(notify_char) = notify_char_opt {
+                info!("Found Notify Characteristic: {}. Subscribing...", UUID_NOTIFY_CHAR);
+                let stats_notify = stats.clone();
+                notify_char.on_notify(move |data| {
+                    info!("Received BLE notification from iPixel: {:02x?}", data);
+                    // Check for CMD_SET_CURRENT_TIME response (0x8001):
+                    // Layout: [len_l, len_h, 0x01, 0x80, LED_TYPE, ...]
+                    if data.len() >= 5 && data[2] == 0x01 && data[3] == 0x80 {
+                        let type_byte = data[4];
+                        if let Some((w, h)) = decode_led_type(type_byte) {
+                            stats_notify.matrix_width.store(w as u32, Ordering::SeqCst);
+                            stats_notify.matrix_height.store(h as u32, Ordering::SeqCst);
+                            info!("🎯 Auto-detected iPixel LED matrix resolution: {}x{} (type code 0x{:02x} / {})", w, h, type_byte, type_byte);
+                        } else {
+                            warn!("Unknown iPixel LED type code: 0x{:02x} ({})", type_byte, type_byte);
+                        }
+                    }
+                });
+                match notify_char.subscribe_notify(true).await {
+                    Ok(_) => info!("Successfully subscribed to iPixel notifications!"),
+                    Err(e) => warn!("Failed to subscribe to iPixel notifications: {:?}", e),
+                }
+            }
+
+            // Initialization sequence for iPixel display
+            info!("Sending initialization sequence (Power ON, Brightness 100, Query Matrix Info)...");
+            write_char.write_value(&make_power_cmd(true), false).await?;
+            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+            write_char.write_value(&make_brightness_cmd(100), false).await?;
+            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+            // Query matrix type/resolution with CMD 0x8001
+            write_char.write_value(&make_query_time_cmd(12, 0, 0), false).await?;
+            esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
+
+            info!("Ready! Blasting loop active. Ingested frames will be streamed to matrix.");
+
+            let mut diy_mode_active = false;
+
+            // Command and frame blast loop
+            loop {
+                // Poll command queue
+                let cmd = match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(c) => c,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        info!("Command channel disconnected. Terminating BLE worker.");
+                        return Ok(());
+                    }
+                };
+
+                // Convert command into outgoing packet bytes
+                let packet_to_blast = match cmd {
+                    BleCommand::RawPacket(pkt) => pkt,
+                    BleCommand::SetPower(on) => {
+                        diy_mode_active = false;
+                        make_power_cmd(on)
+                    }
+                    BleCommand::SetBrightness(b) => {
+                        diy_mode_active = false;
+                        make_brightness_cmd(b)
+                    }
+                    BleCommand::SetDiyMode(m) => {
+                        diy_mode_active = m;
+                        make_diy_mode_cmd(m)
+                    }
+                    BleCommand::FramePng(png) => make_write_png_packet(&png, BUFFER_DIY_LIVE),
+                    BleCommand::FrameRgb { rgb, width, height } => {
+                        // Ensure DIY mode is enabled once (do NOT clear on every frame)
+                        if !diy_mode_active {
+                            info!("Enabling DIY mode before streaming frames...");
+                            match write_char.write_value(&make_diy_mode_cmd(true), false).await {
+                                Ok(_) => {
+                                    diy_mode_active = true;
+                                    info!("DIY mode command sent");
+                                }
+                                Err(e) => warn!("DIY mode write failed: {:?}", e),
+                            }
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                        }
+
+                        // Try PNG path first (documented protocol), fall back to camera stream
+                        match make_live_frame_packet(&rgb, width, height) {
+                            Ok(pkt) => pkt,
+                            Err(e) => {
+                                warn!("PNG encode failed: {:?}, falling back to camera stream", e);
+                                make_camera_frame_packet(&rgb)
+                            }
+                        }
+                    }
+                };
+
+                // Blast chunked GATT writes without response
+                let total_bytes = packet_to_blast.len();
+                let num_chunks = (total_bytes + chunk_size - 1) / chunk_size;
+                debug!("Blasting packet: {} bytes ({} chunks, chunk size {})", total_bytes, num_chunks, chunk_size);
+                let mut chunk_count = 0u32;
+
+                for chunk in packet_to_blast.chunks(chunk_size) {
+                    // Write without response for ultra-fast streaming
+                    let mut retries = 0;
+                    loop {
+                        match write_char.write_value(chunk, false).await {
+                            Ok(_) => {
+                                chunk_count += 1;
+                                break;
+                            }
+                            Err(e) => {
+                                retries += 1;
+                                if retries > 5 {
+                                    error!("Failed to write chunk after 5 retries: {:?}", e);
+                                    break;
+                                }
+                                esp_idf_svc::hal::delay::FreeRtos::delay_ms(5);
+                            }
+                        }
+                    }
+
+                    if BLE_CHUNK_DELAY_MS > 0 {
+                        esp_idf_svc::hal::delay::FreeRtos::delay_ms(BLE_CHUNK_DELAY_MS as u32);
+                    }
+                }
+
+                stats.frames_sent.fetch_add(1, Ordering::Relaxed);
+                stats.chunks_sent.fetch_add(chunk_count, Ordering::Relaxed);
+                stats.bytes_sent_kb.fetch_add((total_bytes / 1024).max(1) as u32, Ordering::Relaxed);
+            }
+
+            #[allow(unreachable_code)]
+            Ok::<(), anyhow::Error>(())
+        });
+
+        if let Err(e) = run_res {
+            error!("BLE connection / blast session ended: {:?}", e);
+        }
+
+        stats.is_connected.store(false, Ordering::SeqCst);
+        let _ = client.disconnect();
+        info!("Cleaned up BLE connection. Reconnecting in 2 seconds...");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
