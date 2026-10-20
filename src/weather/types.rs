@@ -2,12 +2,14 @@ use embedded_graphics::pixelcolor::Rgb888;
 
 /// Common live date, day of week, and time information passed to renderers
 #[derive(Debug, Clone)]
-pub struct CurrentInfo {
-    pub day_str: String,      // e.g. "THU"
-    pub date_day_str: String, // e.g. "15"
-    pub date_mon_str: String, // e.g. "OCT"
-    pub time_str: String,     // e.g. "17:40"
+pub struct CurrentInfo<'a> {
+    pub day_str: &'a str,      // e.g. "THU"
+    pub date_day_str: String,  // e.g. "15"
+    pub date_mon_str: &'a str, // e.g. "OCT"
+    pub time_str: String,      // e.g. "17:40"
     pub colon_blink: bool,
+    pub next_sun_is_sunrise: bool, // true if sunrise, false if sunset
+    pub next_sun_time_str: String, // e.g. "07:35"
 }
 
 /// Dynamic color mapping for temperatures across all displays

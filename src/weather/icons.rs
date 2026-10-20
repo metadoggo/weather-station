@@ -711,3 +711,474 @@ pub fn draw_weather_icon_highres_animated(
     }
 }
 
+/// Compact 7x6 icon representing the next upcoming solar event:
+/// - Sunrise: golden/amber half sun rising with an upward indicator
+/// - Sunset: vivid coral/orange half sun sinking with a downward indicator
+pub fn draw_sun_event_icon(
+    buf: &mut MatrixBuffer,
+    start_x: i32,
+    start_y: i32,
+    is_sunrise: bool,
+) {
+    let horizon = Rgb888::new(85, 115, 150);
+
+    if is_sunrise {
+        let gold_arrow = Rgb888::new(255, 230, 80);
+        let amber_sun = Rgb888::new(255, 185, 30);
+        let deep_amber = Rgb888::new(230, 130, 10);
+
+        // Upward arrow peak
+        buf.set_pixel(start_x + 3, start_y + 0, gold_arrow);
+        buf.set_pixel(start_x + 2, start_y + 1, gold_arrow);
+        buf.set_pixel(start_x + 3, start_y + 1, gold_arrow);
+        buf.set_pixel(start_x + 4, start_y + 1, gold_arrow);
+
+        // Rising half-sun disk
+        buf.set_pixel(start_x + 2, start_y + 2, amber_sun);
+        buf.set_pixel(start_x + 3, start_y + 2, gold_arrow);
+        buf.set_pixel(start_x + 4, start_y + 2, amber_sun);
+
+        buf.set_pixel(start_x + 1, start_y + 3, deep_amber);
+        buf.set_pixel(start_x + 2, start_y + 3, amber_sun);
+        buf.set_pixel(start_x + 3, start_y + 3, amber_sun);
+        buf.set_pixel(start_x + 4, start_y + 3, amber_sun);
+        buf.set_pixel(start_x + 5, start_y + 3, deep_amber);
+
+        // Horizon line
+        buf.draw_hline(start_x, start_x + 6, start_y + 4, horizon);
+    } else {
+        let coral_sun = Rgb888::new(255, 95, 45);
+        let orange_core = Rgb888::new(255, 155, 35);
+        let orange_arrow = Rgb888::new(255, 130, 30);
+
+        // Horizon line
+        buf.draw_hline(start_x, start_x + 6, start_y + 0, horizon);
+
+        // Sinking half-sun disk
+        buf.set_pixel(start_x + 1, start_y + 1, coral_sun);
+        buf.set_pixel(start_x + 2, start_y + 1, orange_core);
+        buf.set_pixel(start_x + 3, start_y + 1, orange_core);
+        buf.set_pixel(start_x + 4, start_y + 1, orange_core);
+        buf.set_pixel(start_x + 5, start_y + 1, coral_sun);
+
+        buf.set_pixel(start_x + 2, start_y + 2, coral_sun);
+        buf.set_pixel(start_x + 3, start_y + 2, orange_core);
+        buf.set_pixel(start_x + 4, start_y + 2, coral_sun);
+
+        // Downward arrow
+        buf.set_pixel(start_x + 2, start_y + 3, orange_arrow);
+        buf.set_pixel(start_x + 3, start_y + 3, orange_arrow);
+        buf.set_pixel(start_x + 4, start_y + 3, orange_arrow);
+        buf.set_pixel(start_x + 3, start_y + 4, orange_arrow);
+    }
+}
+
+/// Increased 20x20 animated weather condition icon
+pub fn draw_weather_icon_medium_animated(
+    buf: &mut MatrixBuffer,
+    start_x: i32,
+    start_y: i32,
+    cond: WeatherCondition,
+    is_night: bool,
+    tick: usize,
+) {
+    let yellow = Rgb888::new(255, 220, 0);
+    let yellow_bright = Rgb888::new(255, 255, 160);
+    let amber = Rgb888::new(255, 140, 0);
+    let cloud_white = Rgb888::new(238, 248, 255);
+    let cloud_body = Rgb888::new(205, 225, 245);
+    let cloud_shadow = Rgb888::new(120, 150, 180);
+    let cloud_dark = Rgb888::new(70, 90, 115);
+    let cloud_deep = Rgb888::new(45, 60, 80);
+    let rain_blue = Rgb888::new(0, 160, 255);
+    let rain_deep = Rgb888::new(0, 100, 255);
+    let cyan = Rgb888::new(0, 225, 255);
+    let lightning = Rgb888::new(255, 245, 0);
+    let mist = Rgb888::new(160, 190, 215);
+    let mist_dim = Rgb888::new(100, 130, 160);
+    let snow_white = Rgb888::new(250, 252, 255);
+
+    let moon_pale = Rgb888::new(255, 250, 195);
+    let moon_gold = Rgb888::new(255, 215, 60);
+    let moon_amber = Rgb888::new(225, 145, 20);
+    let star_bright = Rgb888::new(220, 248, 255);
+    let star_dim = Rgb888::new(110, 160, 210);
+
+    match cond {
+        WeatherCondition::Clear => {
+            if is_night {
+                // 20x20 Crescent Moon + Twinkling Stars
+                let star_anim = tick % 2;
+                let mcx = 8i32;
+                let mcy = 9i32;
+                let scx = 12i32;
+                let scy = 7i32;
+
+                for dy in -7..=7 {
+                    for dx in -7..=7 {
+                        let d1 = dx * dx + dy * dy;
+                        let ddx = (mcx + dx) - scx;
+                        let ddy = (mcy + dy) - scy;
+                        let d2 = ddx * ddx + ddy * ddy;
+                        if d1 <= 49 && d2 > 33 {
+                            let col = if d1 <= 20 {
+                                moon_pale
+                            } else if d1 <= 36 {
+                                moon_gold
+                            } else {
+                                moon_amber
+                            };
+                            buf.set_pixel(start_x + mcx + dx, start_y + mcy + dy, col);
+                        }
+                    }
+                }
+
+                // 3 Sparkling Stars
+                let s1_main = if star_anim == 0 { star_bright } else { star_dim };
+                buf.set_pixel(start_x + 15, start_y + 4, s1_main);
+                if star_anim == 0 {
+                    buf.set_pixel(start_x + 14, start_y + 4, star_dim);
+                    buf.set_pixel(start_x + 16, start_y + 4, star_dim);
+                    buf.set_pixel(start_x + 15, start_y + 3, star_dim);
+                    buf.set_pixel(start_x + 15, start_y + 5, star_dim);
+                }
+
+                let s2_main = if star_anim == 1 { star_bright } else { star_dim };
+                buf.set_pixel(start_x + 17, start_y + 12, s2_main);
+                if star_anim == 1 {
+                    buf.set_pixel(start_x + 16, start_y + 12, star_dim);
+                    buf.set_pixel(start_x + 18, start_y + 12, star_dim);
+                }
+
+                buf.set_pixel(
+                    start_x + 14,
+                    start_y + 17,
+                    if star_anim == 0 { star_dim } else { star_bright },
+                );
+            } else {
+                // 20x20 Sun Disk (diameter 10) with animated pulsing rays
+                let ray_anim = tick % 2;
+                let cx = 9i32;
+                let cy = 9i32;
+
+                if ray_anim == 0 {
+                    // Cardinal rays flare out
+                    for r in 0..=3 {
+                        buf.set_pixel(start_x + cx, start_y + r, amber);
+                        buf.set_pixel(start_x + cx, start_y + 19 - r, amber);
+                        buf.set_pixel(start_x + r, start_y + cy, amber);
+                        buf.set_pixel(start_x + 19 - r, start_y + cy, amber);
+                    }
+                    buf.set_pixel(start_x + cx + 1, start_y + 1, yellow);
+                    buf.set_pixel(start_x + cx - 1, start_y + 1, yellow);
+                    buf.set_pixel(start_x + cx + 1, start_y + 18, yellow);
+                    buf.set_pixel(start_x + cx - 1, start_y + 18, yellow);
+                    // Diagonal rays (short)
+                    buf.set_pixel(start_x + 3, start_y + 3, amber);
+                    buf.set_pixel(start_x + 16, start_y + 3, amber);
+                    buf.set_pixel(start_x + 3, start_y + 16, amber);
+                    buf.set_pixel(start_x + 16, start_y + 16, amber);
+                } else {
+                    // Diagonal rays flare out
+                    for d in 2..=5 {
+                        buf.set_pixel(start_x + d, start_y + d, amber);
+                        buf.set_pixel(start_x + 19 - d, start_y + d, amber);
+                        buf.set_pixel(start_x + d, start_y + 19 - d, amber);
+                        buf.set_pixel(start_x + 19 - d, start_y + 19 - d, amber);
+                    }
+                    // Cardinal rays (short)
+                    for r in 2..=3 {
+                        buf.set_pixel(start_x + cx, start_y + r, amber);
+                        buf.set_pixel(start_x + cx, start_y + 19 - r, amber);
+                        buf.set_pixel(start_x + r, start_y + cy, amber);
+                        buf.set_pixel(start_x + 19 - r, start_y + cy, amber);
+                    }
+                }
+
+                // Sun Core Disk (diameter 10)
+                for dy in -5..=5 {
+                    for dx in -5..=5 {
+                        let d = dx * dx + dy * dy;
+                        if d <= 25 {
+                            let col = if d <= 6 {
+                                yellow_bright
+                            } else if d <= 18 {
+                                yellow
+                            } else {
+                                amber
+                            };
+                            buf.set_pixel(start_x + cx + dx, start_y + cy + dy, col);
+                        }
+                    }
+                }
+            }
+        }
+
+        WeatherCondition::PartlyCloudy => {
+            if is_night {
+                // Crescent moon behind cloud
+                let mcx = 6i32;
+                let mcy = 6i32;
+                for dy in -5..=5 {
+                    for dx in -5..=5 {
+                        let d1 = dx * dx + dy * dy;
+                        let ddx = (mcx + dx) - 9;
+                        let ddy = (mcy + dy) - 4;
+                        let d2 = ddx * ddx + ddy * ddy;
+                        if d1 <= 25 && d2 > 16 {
+                            buf.set_pixel(start_x + mcx + dx, start_y + mcy + dy, moon_gold);
+                        }
+                    }
+                }
+            } else {
+                // Sun top-left
+                for dy in -4..=4 {
+                    for dx in -4..=4 {
+                        let d = dx * dx + dy * dy;
+                        if d <= 18 {
+                            buf.set_pixel(start_x + 6 + dx, start_y + 5 + dy, yellow);
+                        }
+                    }
+                }
+                buf.set_pixel(start_x + 6, start_y + 0, amber);
+                buf.set_pixel(start_x + 1, start_y + 5, amber);
+                buf.set_pixel(start_x + 2, start_y + 1, amber);
+            }
+
+            // 3D Volumetric Cloud covering bottom-right
+            let puffs = [(7i32, 13i32, 4i32), (12i32, 11i32, 5i32), (15i32, 14i32, 4i32)];
+            for dy in 6..=18 {
+                for dx in 3..=19 {
+                    let mut in_cloud = false;
+                    let mut min_dist_top = 99;
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            in_cloud = true;
+                            let rel_y = dy - (py - pr);
+                            if rel_y < min_dist_top {
+                                min_dist_top = rel_y;
+                            }
+                        }
+                    }
+                    if in_cloud {
+                        let col = if min_dist_top <= 2 {
+                            cloud_white
+                        } else if min_dist_top <= 5 {
+                            cloud_body
+                        } else {
+                            cloud_shadow
+                        };
+                        buf.set_pixel(start_x + dx, start_y + dy, col);
+                    }
+                }
+            }
+        }
+
+        WeatherCondition::Overcast => {
+            // Heavy 20x20 dark cloud
+            let puffs = [(6i32, 10i32, 5i32), (11i32, 8i32, 6i32), (15i32, 11i32, 5i32)];
+            for dy in 3..=17 {
+                for dx in 1..=19 {
+                    let mut in_cloud = false;
+                    let mut min_dist_top = 99;
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            in_cloud = true;
+                            let rel_y = dy - (py - pr);
+                            if rel_y < min_dist_top {
+                                min_dist_top = rel_y;
+                            }
+                        }
+                    }
+                    if in_cloud {
+                        let col = if min_dist_top <= 2 {
+                            cloud_shadow
+                        } else if min_dist_top <= 6 {
+                            cloud_dark
+                        } else {
+                            cloud_deep
+                        };
+                        buf.set_pixel(start_x + dx, start_y + dy, col);
+                    }
+                }
+            }
+        }
+
+        WeatherCondition::Fog => {
+            let drift = (tick % 2) as i32;
+            let bands = [
+                (start_x + 2 + drift, start_y + 4, 16i32),
+                (start_x + 3 - drift, start_y + 8, 14i32),
+                (start_x + 1 + drift, start_y + 12, 17i32),
+                (start_x + 2 - drift, start_y + 16, 15i32),
+            ];
+            for &(bx, by, bw) in &bands {
+                buf.draw_hline(bx + 1, bx + bw - 2, by, mist);
+                buf.draw_hline(bx, bx + bw - 1, by + 1, mist_dim);
+            }
+        }
+
+        WeatherCondition::Drizzle => {
+            // Cloud top
+            let puffs = [(5i32, 6i32, 4i32), (10i32, 5i32, 5i32), (14i32, 7i32, 4i32)];
+            for dy in 1..=10 {
+                for dx in 2..=18 {
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            buf.set_pixel(start_x + dx, start_y + dy, col);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Gentle animated drizzle dots
+            let step = (tick % 4) as i32;
+            let drops = [
+                (4, 11 + step),
+                (8, 11 + ((step + 2) % 4)),
+                (12, 11 + ((step + 1) % 4)),
+                (16, 11 + ((step + 3) % 4)),
+            ];
+            for &(dx, dy) in &drops {
+                if dy <= 18 {
+                    buf.set_pixel(start_x + dx, start_y + dy, cyan);
+                }
+            }
+        }
+
+        WeatherCondition::Rain => {
+            // Cloud top
+            let puffs = [(5i32, 6i32, 4i32), (10i32, 5i32, 5i32), (14i32, 7i32, 4i32)];
+            for dy in 1..=10 {
+                for dx in 2..=18 {
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            buf.set_pixel(start_x + dx, start_y + dy, col);
+                            break;
+                        }
+                    }
+                }
+            }
+            // 4 Angled animated rain streaks
+            let step = (tick % 3) as i32;
+            let streaks = [
+                (4, 11 + step),
+                (8, 11 + ((step + 1) % 3)),
+                (12, 11 + ((step + 2) % 3)),
+                (16, 11 + step),
+            ];
+            for &(sx, sy) in &streaks {
+                if sy <= 17 {
+                    buf.set_pixel(start_x + sx, start_y + sy, rain_blue);
+                    buf.set_pixel(start_x + sx - 1, start_y + sy + 1, cyan);
+                }
+            }
+        }
+
+        WeatherCondition::HeavyRain => {
+            // Dark Cloud top
+            let puffs = [(5i32, 6i32, 4i32), (10i32, 5i32, 5i32), (14i32, 7i32, 4i32)];
+            for dy in 1..=10 {
+                for dx in 2..=18 {
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            let col = if dy <= py - 1 { cloud_shadow } else { cloud_dark };
+                            buf.set_pixel(start_x + dx, start_y + dy, col);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Heavy double raindrops
+            let step = (tick % 2) as i32;
+            let drops = [
+                (3, 11 + step),
+                (6, 12 - step),
+                (10, 11 + step),
+                (13, 12 - step),
+                (16, 11 + step),
+            ];
+            for &(dx, dy) in &drops {
+                if dy + 2 <= 19 {
+                    buf.set_pixel(start_x + dx, start_y + dy, rain_deep);
+                    buf.set_pixel(start_x + dx, start_y + dy + 1, rain_blue);
+                    buf.set_pixel(start_x + dx, start_y + dy + 2, cyan);
+                }
+            }
+        }
+
+        WeatherCondition::Thunderstorm => {
+            // Dark storm cloud
+            let puffs = [(5i32, 6i32, 4i32), (10i32, 5i32, 5i32), (14i32, 7i32, 4i32)];
+            for dy in 1..=10 {
+                for dx in 2..=18 {
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            let col = if dy <= py - 1 { cloud_shadow } else { cloud_dark };
+                            buf.set_pixel(start_x + dx, start_y + dy, col);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Flashing lightning bolt (rows 9..19)
+            if (tick % 2) == 0 {
+                let bolt = [
+                    (11, 9), (10, 10), (9, 11), (8, 12),
+                    (9, 12), (10, 12), (11, 12), // crossbar
+                    (9, 13), (8, 14), (7, 15), (8, 15),
+                    (7, 16), (6, 17), (5, 18),
+                ];
+                for &(bx, by) in &bolt {
+                    buf.set_pixel(start_x + bx, start_y + by, lightning);
+                    buf.set_pixel(start_x + bx + 1, start_y + by, yellow_bright);
+                }
+            }
+        }
+
+        WeatherCondition::Snow => {
+            // Cloud top
+            let puffs = [(5i32, 6i32, 4i32), (10i32, 5i32, 5i32), (14i32, 7i32, 4i32)];
+            for dy in 1..=10 {
+                for dx in 2..=18 {
+                    for &(px, py, pr) in &puffs {
+                        let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
+                        if dist_sq <= pr * pr {
+                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            buf.set_pixel(start_x + dx, start_y + dy, col);
+                            break;
+                        }
+                    }
+                }
+            }
+            // 5 Drifting animated snowflakes
+            let step = (tick % 2) as i32;
+            let flakes = [
+                (4, 11 + step),
+                (8, 14 - step),
+                (11, 12 + step),
+                (14, 15 - step),
+                (17, 11 + step),
+            ];
+            for &(fx, fy) in &flakes {
+                if fy <= 18 {
+                    buf.set_pixel(start_x + fx, start_y + fy, snow_white);
+                    buf.set_pixel(start_x + fx + 1, start_y + fy, snow_white);
+                    buf.set_pixel(start_x + fx, start_y + fy + 1, snow_white);
+                    buf.set_pixel(start_x + fx + 1, start_y + fy + 1, snow_white);
+                }
+            }
+        }
+    }
+}
+
+
+

@@ -104,6 +104,116 @@ pub fn get_daylight_phase(lat_deg: f64, lon_deg: f64, epoch_sec: i64) -> (Daylig
     (phase, elev)
 }
 
+/// Calculates (sunrise_utc_minutes, sunset_utc_minutes) relative to UTC midnight for a given epoch.
+/// Standard NOAA Solar Calculation equations.
+pub fn calculate_sunrise_sunset(lat_deg: f64, lon_deg: f64, epoch_sec: i64) -> Option<(f64, f64)> {
+    let rad = |deg: f64| deg * (PI / 180.0);
+    let deg = |r: f64| r * (180.0 / PI);
+
+    let jd = 2440587.5 + (epoch_sec as f64) / 86400.0;
+    let t = (jd - 2451545.0) / 36525.0;
+
+    let l0 = (280.46646 + t * (36000.76983 + t * 0.0003032)).rem_euclid(360.0);
+    let m = (357.52911 + t * (35999.05029 - 0.0001537 * t)).rem_euclid(360.0);
+    let e = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
+
+    let m_rad = rad(m);
+    let c = m_rad.sin() * (1.914602 - t * (0.004817 + 0.000014 * t))
+        + (2.0 * m_rad).sin() * (0.019993 - 0.000101 * t)
+        + (3.0 * m_rad).sin() * 0.000289;
+    let sun_lon = l0 + c;
+
+    let eps = 23.439291 - 0.0130042 * t;
+
+    let sin_dec = rad(eps).sin() * rad(sun_lon).sin();
+    let cos_dec = (1.0 - sin_dec * sin_dec).max(0.0).sqrt();
+
+    let y = (rad(eps) / 2.0).tan().powi(2);
+    let l0_rad = rad(l0);
+    let eq_time = 4.0
+        * deg(y * (2.0 * l0_rad).sin() - 2.0 * e * m_rad.sin()
+            + 4.0 * e * y * m_rad.sin() * (2.0 * l0_rad).cos()
+            - 0.5 * (y * y) * (4.0 * l0_rad).sin()
+            - 1.25 * (e * e) * (2.0 * m_rad).sin());
+
+    // Solar noon in UTC minutes from UTC midnight
+    let solar_noon_utc_min = 720.0 - 4.0 * lon_deg - eq_time;
+
+    // Zenith angle for sunrise/sunset (90°50' = 90.8333°)
+    let zenith_rad = rad(90.8333);
+    let cos_ha = (zenith_rad.cos() - rad(lat_deg).sin() * sin_dec) / (rad(lat_deg).cos() * cos_dec);
+
+    if cos_ha > 1.0 || cos_ha < -1.0 {
+        // Polar night (no rise) or midnight sun (no set)
+        return None;
+    }
+
+    let ha_deg = deg(cos_ha.acos());
+    let ha_min = ha_deg * 4.0;
+
+    let sunrise_utc_min = solar_noon_utc_min - ha_min;
+    let sunset_utc_min = solar_noon_utc_min + ha_min;
+
+    Some((sunrise_utc_min, sunset_utc_min))
+}
+
+/// Finds the next upcoming sun event (sunrise or sunset):
+/// - If current time < today's sunrise: returns (true, today's sunrise "HH:MM")
+/// - If current time < today's sunset: returns (false, today's sunset "HH:MM")
+/// - Otherwise: returns (true, tomorrow's sunrise "HH:MM")
+pub fn get_next_sun_event(
+    lat_deg: f64,
+    lon_deg: f64,
+    epoch_sec: i64,
+    utc_offset_seconds: i32,
+) -> (bool, String) {
+    if epoch_sec < 1700000000 {
+        return (true, "06:00".to_string());
+    }
+
+    let local_epoch = epoch_sec + utc_offset_seconds as i64;
+    let local_day_start = local_epoch - local_epoch.rem_euclid(86400);
+    let utc_day_start = local_day_start - utc_offset_seconds as i64;
+
+    // Evaluate today's sun events at solar midday
+    let noon_today = utc_day_start + 43200;
+    if let Some((rise_min, set_min)) = calculate_sunrise_sunset(lat_deg, lon_deg, noon_today) {
+        let rise_epoch = utc_day_start + (rise_min * 60.0).round() as i64;
+        let set_epoch = utc_day_start + (set_min * 60.0).round() as i64;
+
+        if epoch_sec < rise_epoch {
+            // Next event is today's sunrise
+            let local_sec = (rise_epoch + utc_offset_seconds as i64).rem_euclid(86400);
+            return (
+                true,
+                format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+            );
+        } else if epoch_sec < set_epoch {
+            // Next event is today's sunset
+            let local_sec = (set_epoch + utc_offset_seconds as i64).rem_euclid(86400);
+            return (
+                false,
+                format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+            );
+        }
+    }
+
+    // Otherwise, next event is tomorrow's sunrise
+    let utc_day_start_tom = utc_day_start + 86400;
+    let noon_tom = utc_day_start_tom + 43200;
+    if let Some((rise_min_tom, _)) = calculate_sunrise_sunset(lat_deg, lon_deg, noon_tom) {
+        let rise_epoch_tom = utc_day_start_tom + (rise_min_tom * 60.0).round() as i64;
+        let local_sec = (rise_epoch_tom + utc_offset_seconds as i64).rem_euclid(86400);
+        return (
+            true,
+            format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+        );
+    }
+
+    // Default fallback if polar zone
+    (true, "06:00".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +247,27 @@ mod tests {
             get_daylight_phase(london_lat, london_lon, midnight_epoch);
         assert_eq!(phase_midnight, DaylightPhase::Night);
         assert!(elev_midnight < -18.0);
+    }
+
+    #[test]
+    fn test_next_sun_event_transition() {
+        let london_lat = 51.5074;
+        let london_lon = -0.1278;
+        let utc_offset = 3600; // BST (+1h)
+
+        // 2026-10-20 05:00 BST -> before sunrise -> next is sunrise
+        let pre_dawn = 1792468800;
+        let (is_sunrise_early, _) = get_next_sun_event(london_lat, london_lon, pre_dawn, utc_offset);
+        assert!(is_sunrise_early);
+
+        // 2026-10-20 12:00 BST -> midday -> next is sunset
+        let midday = 1792494000;
+        let (is_sunrise_mid, _) = get_next_sun_event(london_lat, london_lon, midday, utc_offset);
+        assert!(!is_sunrise_mid);
+
+        // 2026-10-20 20:00 BST -> evening after sunset -> next is tomorrow's sunrise
+        let evening = 1792522800;
+        let (is_sunrise_eve, _) = get_next_sun_event(london_lat, london_lon, evening, utc_offset);
+        assert!(is_sunrise_eve);
     }
 }

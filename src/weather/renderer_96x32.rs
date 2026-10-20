@@ -2,10 +2,12 @@ use embedded_graphics::pixelcolor::Rgb888;
 
 use super::buffer::MatrixBuffer;
 use super::font::{
-    draw_text, draw_text_2x, draw_text_centered, draw_text_centered_2x, text_width, text_width_2x,
+    draw_temperature_centered_11px, draw_text, draw_text_centered, draw_text_centered_2x,
+    text_width,
 };
 use super::icons::{
-    draw_weather_icon_animated, draw_weather_icon_highres_animated, draw_wind_arrow,
+    draw_sun_event_icon, draw_weather_icon_animated, draw_weather_icon_medium_animated,
+    draw_wind_arrow,
 };
 use super::timeline::ForecastSlot;
 use super::types::{temp_color, CurrentInfo};
@@ -13,14 +15,20 @@ use crate::services::WeatherCondition;
 
 /// Renders Panel 0: Dedicated Current Info Panel (96x32)
 /// Layout:
-/// Left Column (Cols 0..58):
-///   Row 1 (y: 2..10): DAY DATE (9px Arial)
-///   Row 2 (y: 12..20): TIME (9px Arial)
-///   Row 3 (y: 24..28): TEMP WIND DIR WIND SPEED (1x font)
-/// Right Column (Cols 60..95): Full-Height 32x32 High-Res Animated Weather Icon (y: 0..31)
+/// Left Column (Cols 0..53, Center 27):
+///   Row 1 (y: 2..6): DATE in 1x font (e.g. "TUE 20 OCT")
+///   Row 2 (y: 11..19): TIME in 9px Arial font (reduced)
+///   Row 3 (y: 24..29): Sunrise / Sunset icon + time in 1x font (e.g. [^] "07:35")
+/// Divider (Col 54, y: 0..31)
+/// Right Column (Cols 55..95, Center 75):
+///   Top Area (y: 2..21):
+///     - Increased 20x20 animated weather icon (x: 56..75)
+///     - TEMPERATURE in 9px Arial placed to the right of icon (x: 77..95, y: 8..16)
+///   Bottom Row (y: 24..28):
+///     - WIND DIRECTION & SPEED in 1x font (same size as sunrise/sunset time)
 fn render_current_info_panel(
     buf: &mut MatrixBuffer,
-    info: &CurrentInfo,
+    info: &CurrentInfo<'_>,
     now_slot: Option<&ForecastSlot>,
     tick: usize,
 ) {
@@ -35,83 +43,97 @@ fn render_current_info_panel(
     let curr_wind_dir = now_slot.map(|s| s.forecast.wind_dir_deg).unwrap_or(210.0);
 
     // =========================================================================
-    // LEFT COLUMN (Cols 0..58, full height y: 0..31):
-    // Row 1 (y: 2..10): DAY DATE (9px Arial font)
-    // Row 2 (y: 12..20): TIME (9px Arial font)
-    // Row 3 (y: 24..28): TEMP, WIND DIR, WIND SPEED (1x font)
+    // LEFT COLUMN (Cols 0..53, Center 27, full height y: 0..31):
+    // 1. DATE in 1x font (y: 2..6)
+    // 2. TIME in 9px Arial font (y: 11..19, reduced font size)
+    // 3. SUNRISE/SUNSET event icon + time in small 1x font (y: 24..29)
     // =========================================================================
-    // 1. Day of Week + Day of Month (y: 2..10, Arial 9px): e.g. "THU 18"
-    let day_w = text_width_2x(&info.day_str);
-    let date_w = text_width_2x(&info.date_day_str);
-    let total_date_w = day_w + 4 + date_w;
-    let date_start_x = ((59 - total_date_w) / 2).max(1);
 
-    draw_text_2x(
+    // 1. Date (1x 5px font): e.g. "TUE 20 OCT"
+    let day_w = text_width(info.day_str);
+    let date_str = format!("{} {}", info.date_day_str, info.date_mon_str);
+    let date_w = text_width(&date_str);
+    let total_date_w = day_w + 3 + date_w;
+    let date_start_x = (27 - (total_date_w / 2)).max(1);
+
+    draw_text(
         buf,
-        &info.day_str,
+        info.day_str,
         date_start_x,
         2,
-        Rgb888::new(255, 195, 30),
-    ); // Amber
-    draw_text_2x(
+        Rgb888::new(255, 195, 30), // Warm amber
+    );
+    draw_text(
         buf,
-        &info.date_day_str,
-        date_start_x + day_w + 4,
+        &date_str,
+        date_start_x + day_w + 3,
         2,
-        Rgb888::new(255, 255, 255),
-    ); // White
+        Rgb888::new(235, 245, 255), // Clean white
+    );
 
-    // 2. Live Digital Clock (y: 12..20, Arial 9px): e.g. "17:40"
+    // 2. Digital Clock Time in 9px Arial font (y: 11..19, reduced size)
     let display_time = if info.colon_blink {
         info.time_str.clone()
     } else {
         info.time_str.replace(':', " ")
     };
-    draw_text_centered_2x(buf, &display_time, 29, 12, Rgb888::new(0, 255, 185)); // Neon mint green
+    draw_text_centered_2x(buf, &display_time, 27, 11, Rgb888::new(0, 255, 185)); // Neon mint green
 
-    // 3. Status Values (y: 24..28, 1x font): TEMP, WIND DIR, WIND SPEED
+    // 3. Next Sunrise/Sunset Event (y: 24..29, small 1x font)
+    let sun_time_w = text_width(&info.next_sun_time_str);
+    let sun_total_w = 7 + 3 + sun_time_w;
+    let sun_start_x = (27 - (sun_total_w / 2)).max(1);
+
+    draw_sun_event_icon(buf, sun_start_x, 24, info.next_sun_is_sunrise);
+    draw_text(
+        buf,
+        &info.next_sun_time_str,
+        sun_start_x + 7 + 3,
+        24,
+        Rgb888::new(240, 245, 255), // Crisp soft white
+    );
+
+    // Vertical Divider between columns
+    buf.draw_vline(54, 0, 31, Rgb888::new(25, 40, 60));
+
+    // =========================================================================
+    // RIGHT COLUMN (Cols 55..95, Center 75, full display height y: 0..31):
+    // 1. Increased 20x20 animated weather icon (x: 56..75, y: 2..21)
+    // 2. TEMPERATURE in 9px Arial placed to the right of icon (x: 77..95, y: 8..16)
+    // 3. WIND DIRECTION & SPEED in 1x font (y: 24..28, same size as sunrise/sunset)
+    // =========================================================================
+
+    // 1. Increased Weather Icon (20x20, x: 56..75, y: 2..21)
+    draw_weather_icon_medium_animated(buf, 56, 2, curr_cond, curr_is_night, tick);
+
+    // 2. Temperature placed to the right of the weather icon (centered in cols 77..95, y: 6..16)
     let temp_str = format!("{}°", curr_temp.round() as i32);
     let t_color = temp_color(curr_temp);
+    draw_temperature_centered_11px(buf, &temp_str, 86, 6, t_color);
 
+    // 3. Wind Direction Arrow & Speed in 1x font (same as sunrise/sunset time, y: 24..28)
+    let wind_color = Rgb888::new(160, 215, 245);
     let wind_str = format!("{} MPH", curr_wind_speed);
-    let wind_color = Rgb888::new(160, 205, 235);
-
-    let temp_w = text_width(&temp_str);
-    let arrow_w = 5;
     let wind_w = text_width(&wind_str);
-    let gap_temp_arrow = 5;
-    let gap_arrow_speed = 3;
-    let total_bottom_w = temp_w + gap_temp_arrow + arrow_w + gap_arrow_speed + wind_w;
-    let start_x = ((59 - total_bottom_w) / 2).max(1);
+    let wind_total_w = 5 + 3 + wind_w;
+    let wind_start_x = 75 - (wind_total_w / 2);
 
-    let temp_x = start_x;
-    let arrow_x = temp_x + temp_w + gap_temp_arrow;
-    let wind_x = arrow_x + arrow_w + gap_arrow_speed;
-    let row_y = 24;
-
-    draw_text(buf, &temp_str, temp_x, row_y, t_color);
-    draw_wind_arrow(buf, arrow_x, row_y, curr_wind_dir, wind_color);
-    draw_text(buf, &wind_str, wind_x, row_y, wind_color);
-
-    // Full-height Vertical Card Divider between left text column and right icon column
-    buf.draw_vline(59, 0, 31, Rgb888::new(25, 40, 60));
-
-    // =========================================================================
-    // RIGHT COLUMN (Cols 60..95, full display height y: 0..31):
-    // 32x32 Full-Height High-Res Animated Weather Icon (spans entire display height)
-    // =========================================================================
-    draw_weather_icon_highres_animated(buf, 62, 0, curr_cond, curr_is_night, tick);
+    draw_wind_arrow(buf, wind_start_x, 24, curr_wind_dir, wind_color);
+    draw_text(buf, &wind_str, wind_start_x + 5 + 3, 24, wind_color);
 }
+
+
 
 /// Renders Panel 1: Dedicated Unified Charts Panel (96x32)
 /// Displays the 8-hour forecast with:
 /// - 5 columns across the 96x32 display
-/// - Time labels restored on top row (y = 1) for each column
+/// - Time labels on top row (y = 1) for each column
 /// - Transparent overlay: no solid backgrounds, dividers, or box fills
 /// - Layer ordering (back to front):
-///   1. Rain amount solid bar graph (20% brightness)
-///   2. Rain chance line graph (40% brightness)
-///   3. Wind direction/speed, Temperature, Weather Condition icons (100% full brightness)
+///   1. Precipitation bar chart:
+///      - Height communicates precipitation amount (mm)
+///      - Width communicates precipitation probability (0% = hidden, 10% = 2px, 100% = 19px)
+///   2. Wind direction/speed, Temperature, Weather Condition icons (100% full brightness)
 fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSlot], tick: usize) {
     let col_centers = [9, 28, 48, 67, 86];
 
@@ -129,98 +151,48 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
 
     // =========================================================================
     // LAYER 1: Precipitation Bar Chart
-    // (Solid columns rising from the bottom indicating precipitation amount)
-    // Height depends strictly on precipitation amount (precip_mm)
-    // Always uses the same dimmed precipitation bar colour across all slots
+    // (Solid columns rising from the bottom)
+    // - Height communicates precipitation amount (mm)
+    // - Width communicates precipitation probability (0% = hidden, 10% = 2px, 100% = 19px)
     // =========================================================================
     let bar_color = Rgb888::new(25, 56, 107);
-    // let cap_color = Rgb888::new(24, 76, 130);
+    let snow_bar_color = Rgb888::new(40, 75, 125);
 
     for i in 0..5 {
         if let Some(slot) = chart_slots.get(i) {
             let x_center = col_centers[i];
-            let precip_mm = slot.forecast.precip_mm;
+            let prob = slot.forecast.precip_prob.min(100);
 
-            let bar_w = 14;
-            let bar_x = x_center - 7;
+            if prob > 0 {
+                let bar_w = ((prob as i32 * 19 + 50) / 100).clamp(1, 19);
+                let bar_x = x_center - 9;
 
-            // Height communicates amount (mm)
-            let bar_height = if precip_mm >= 2.0 {
-                20
-            } else if precip_mm >= 0.8 {
-                14
-            } else if precip_mm >= 0.25 {
-                10
-            } else if precip_mm >= 0.05 {
-                6
-            } else {
-                0
-            };
+                let precip_mm = slot.forecast.precip_mm;
+                let bar_height = if precip_mm >= 2.0 {
+                    20
+                } else if precip_mm >= 0.8 {
+                    14
+                } else if precip_mm >= 0.25 {
+                    10
+                } else if precip_mm >= 0.05 {
+                    6
+                } else {
+                    3
+                };
 
-            if bar_height > 0 {
                 let bar_y = 32 - bar_height;
-                // Bar body
-                buf.fill_rect(bar_x, bar_y, bar_w, bar_height, bar_color);
-                // Subtle top cap for crisp edge definition
-                // buf.draw_hline(bar_x, bar_x + bar_w - 1, bar_y, cap_color);
-            } else {
-                // Subtle 1px baseline indicator for dry slots so the bottom chart axis is grounded
-                buf.draw_hline(bar_x, bar_x + bar_w - 1, 31, Rgb888::new(18, 38, 62));
+                let color = if slot.forecast.is_snow() {
+                    snow_bar_color
+                } else {
+                    bar_color
+                };
+                buf.fill_rect(bar_x, bar_y, bar_w, bar_height, color);
             }
         }
     }
 
     // =========================================================================
-    // LAYER 2: Precipitation Probability Line Graph
-    // (Overlayed electric line showing 0-100% probability with glowing nodes)
-    // =========================================================================
-    let mut precip_pts: Vec<(i32, i32, u8, bool)> = Vec::with_capacity(5);
-    for i in 0..5 {
-        if let Some(slot) = chart_slots.get(i) {
-            let x_center = col_centers[i];
-            let prob = slot.forecast.precip_prob.min(100);
-            let pt_y = 31 - ((prob as i32 * 21) / 100);
-            let is_snow = slot.forecast.is_snow();
-            precip_pts.push((x_center, pt_y, prob, is_snow));
-        }
-    }
-
-    let has_any_precip = precip_pts.iter().any(|&(_, _, p, _)| p > 0);
-
-    if precip_pts.len() >= 2 && has_any_precip {
-        for i in 0..precip_pts.len() - 1 {
-            let (x0, y0, p0, is_snow0) = precip_pts[i];
-            let (x1, y1, p1, is_snow1) = precip_pts[i + 1];
-
-            let seg_color = if p0 > 0 || p1 > 0 {
-                if is_snow0 || is_snow1 {
-                    Rgb888::new(170, 225, 255) // Frosty ice line for snow
-                } else {
-                    Rgb888::new(0, 210, 240) // Vivid electric cyan line for rain
-                }
-            } else {
-                Rgb888::new(15, 35, 55) // Subtle dark baseline
-            };
-            buf.draw_line(x0, y0, x1, y1, seg_color);
-        }
-    }
-
-    // Precipitation probability data points with glowing wings
-    for &(px, py, prob, is_snow) in &precip_pts {
-        if prob > 0 {
-            let wing_color = if is_snow {
-                Rgb888::new(180, 225, 255) // Frosty wing for snow
-            } else {
-                Rgb888::new(0, 180, 230) // Cyan wing for rain
-            };
-            buf.set_pixel(px, py, Rgb888::new(255, 255, 255)); // Bright white core
-            buf.set_pixel(px - 1, py, wing_color);
-            buf.set_pixel(px + 1, py, wing_color);
-        }
-    }
-
-    // =========================================================================
-    // LAYER 3 (FRONT): Weather Condition Icons, Temperature, Wind Speed & Dir
+    // LAYER 2 (FRONT): Weather Condition Icons, Temperature, Wind Speed & Dir
     // =========================================================================
     for i in 0..5 {
         let x_center = col_centers[i];
@@ -270,7 +242,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
 /// - Panel 1: Dedicated Unified Charts Panel (8-hour forecast, overlayed rain/wind/temp graph, last time label overlayed)
 pub fn render_frame_96x32(
     buf: &mut MatrixBuffer,
-    info: &CurrentInfo,
+    info: &CurrentInfo<'_>,
     slots: &[ForecastSlot],
     panel_index: usize,
     tick: usize,

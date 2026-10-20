@@ -148,9 +148,13 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
         info!("Connecting to target iPixel display at {}...", addr_str);
 
         let mut client = ble_device.new_client();
+        let stats_disc = stats.clone();
+        client.on_disconnect(move |reason| {
+            warn!("BLE client disconnected (reason: 0x{:02x})", reason);
+            stats_disc.is_connected.store(false, Ordering::SeqCst);
+        });
         client.on_connect(|client| {
-            info!("BLE connected! Requesting low-latency connection parameters (15ms interval)...");
-            // 12 * 1.25ms = 15ms min interval, 24 * 1.25ms = 30ms max interval, 0 latency, 400 * 10ms = 4s timeout
+            info!("BLE connected! Requesting connection parameters (15-30ms, 4s timeout)...");
             if let Err(e) = client.update_conn_params(12, 24, 0, 400) {
                 warn!("Failed to update connection parameters: {:?}", e);
             }
@@ -161,8 +165,8 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
         });
 
         if let Err(e) = connect_res {
-            error!("Failed to connect to {}: {:?}. Retrying...", addr_str, e);
-            std::thread::sleep(Duration::from_secs(1));
+            error!("Failed to connect to {}: {:?}. Retrying in 2 seconds...", addr_str, e);
+            std::thread::sleep(Duration::from_secs(2));
             continue;
         }
 
@@ -247,9 +251,13 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             // Command and frame blast loop
             loop {
                 // Poll command queue
-                let cmd = match rx.recv_timeout(Duration::from_millis(50)) {
+                let mut cmd = match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(c) => c,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if !stats.is_connected.load(Ordering::Relaxed) {
+                            warn!("BLE client detected disconnection during idle poll. Reconnecting...");
+                            break;
+                        }
                         continue;
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -257,6 +265,25 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         return Ok(());
                     }
                 };
+
+                // Drain any queued stale frames so the worker only encodes and blasts the newest frame
+                if matches!(cmd, BleCommand::FrameRgb { .. }) {
+                    while let Ok(newer) = rx.try_recv() {
+                        if matches!(newer, BleCommand::FrameRgb { .. }) {
+                            cmd = newer;
+                        } else {
+                            match newer {
+                                BleCommand::SetPower(on) => {
+                                    let _ = write_char.write_value(&make_power_cmd(on), false).await;
+                                }
+                                BleCommand::SetBrightness(b) => {
+                                    let _ = write_char.write_value(&make_brightness_cmd(b), false).await;
+                                }
+                                other => cmd = other,
+                            }
+                        }
+                    }
+                }
 
                 // Convert command into outgoing packet bytes
                 let packet_to_blast = match cmd {
@@ -345,6 +372,13 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
         stats.is_connected.store(false, Ordering::SeqCst);
         let _ = client.disconnect();
+        // Wait for NimBLE to finish processing the gap disconnect before dropping client
+        for _ in 0..20 {
+            if !client.connected() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         info!("Cleaned up BLE connection. Reconnecting in 2 seconds...");
         std::thread::sleep(Duration::from_secs(2));
     }

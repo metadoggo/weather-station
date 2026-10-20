@@ -15,9 +15,6 @@ pub const AP_PASS: &str = "12345678";
 /// Weather Configuration: fetch every 1 minute (cached in-memory at all other times)
 pub const WEATHER_REFRESH_SECS: u64 = 60; // 1 minute
 
-/// OpenWeatherMap API Key
-pub const OPENWEATHERMAP_API_KEY: &str = "d0899f04c35ca313a82b36c62dcde947";
-
 /// Fallback Geolocation: Central London
 pub const DEFAULT_LATITUDE: f64 = 51.4217201;
 pub const DEFAULT_LONGITUDE: f64 = -0.0344731;

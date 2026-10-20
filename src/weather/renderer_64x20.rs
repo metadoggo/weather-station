@@ -5,7 +5,7 @@ use super::font::{draw_text_2x, draw_text_centered_2x, text_width_2x};
 use super::icons::{draw_weather_icon, draw_wind_arrow};
 use super::timeline::ForecastSlot;
 use super::types::{temp_color, CurrentInfo};
-use crate::services::{HourlyForecast, WeatherCondition, WeatherData};
+use crate::services::{WeatherCondition, WeatherData};
 
 #[derive(Debug, Clone)]
 pub struct TomorrowSchoolSummary {
@@ -21,23 +21,12 @@ pub struct TomorrowSchoolSummary {
 
 pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolSummary {
     // School hours: 8am (08:00) to 5pm (17:00) inclusive
-    let school_entries: Vec<&HourlyForecast> = weather
+    let school_entries = weather
         .hourly
         .iter()
-        .filter(|e| e.is_tomorrow && e.hour >= 8 && e.hour <= 17)
-        .collect();
+        .filter(|e| e.is_tomorrow && e.hour >= 8 && e.hour <= 17);
 
-    if school_entries.is_empty() {
-        return TomorrowSchoolSummary {
-            max_temp_c: 18.0,
-            max_precip_prob: 20,
-            max_precip_mm: 0.0,
-            max_wind_mph: 9.0,
-            wind_dir_deg: 220.0,
-            dominant_condition: WeatherCondition::PartlyCloudy,
-        };
-    }
-
+    let mut count = 0usize;
     let mut max_temp: f32 = -100.0;
     let mut max_precip_prob: u8 = 0;
     let mut max_precip_mm: f32 = 0.0;
@@ -54,6 +43,7 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
     let mut has_partly_cloudy = false;
 
     for e in school_entries {
+        count += 1;
         if e.temp_c > max_temp {
             max_temp = e.temp_c;
         }
@@ -101,6 +91,17 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
         WeatherCondition::Clear
     };
 
+    if count == 0 {
+        return TomorrowSchoolSummary {
+            max_temp_c: 18.0,
+            max_precip_prob: 20,
+            max_precip_mm: 0.0,
+            max_wind_mph: 9.0,
+            wind_dir_deg: 220.0,
+            dominant_condition: WeatherCondition::PartlyCloudy,
+        };
+    }
+
     TomorrowSchoolSummary {
         max_temp_c: max_temp,
         max_precip_prob,
@@ -119,7 +120,7 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
 /// - Screen 3: Weather TOMORROW (8am - 5pm summary)
 pub fn render_frame_64x20(
     buf: &mut MatrixBuffer,
-    info: &CurrentInfo,
+    info: &CurrentInfo<'_>,
     slots: &[ForecastSlot],
     tomorrow_summary: &TomorrowSchoolSummary,
     screen_index: usize,

@@ -142,21 +142,33 @@ fn paeth_predictor(a: i16, b: i16, c: i16) -> u8 {
 }
 
 /// Applies adaptive PNG scanline filtering (None, Sub, Up, Paeth) selecting the filter
+/// Applies adaptive PNG scanline filtering (None, Sub, Up, Paeth) selecting the filter
 /// that maximizes runs of zeros for optimal DEFLATE / fdeflate compression.
-fn apply_adaptive_png_filter(raw_rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+/// Streamlines row reading to avoid allocating a full RGBA buffer (saving ~12KB SRAM per frame).
+fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height: usize) -> Vec<u8> {
     let bpp = 4;
     let row_len = width * bpp;
     let mut out = Vec::with_capacity(height * (1 + row_len));
-    let mut candidate = Vec::with_capacity(row_len);
-    let mut best_filtered = Vec::with_capacity(row_len);
+    let mut prev_row = vec![0u8; row_len];
+    let mut curr_row = vec![0u8; row_len];
+    let mut candidate = vec![0u8; row_len];
+    let mut best_filtered = vec![0u8; row_len];
 
     for y in 0..height {
-        let curr_row = &raw_rgba[y * row_len..(y + 1) * row_len];
-        let prev_row = if y > 0 {
-            &raw_rgba[(y - 1) * row_len..y * row_len]
+        if is_rgba {
+            let start = y * row_len;
+            curr_row.copy_from_slice(&pixels[start..start + row_len]);
         } else {
-            &[]
-        };
+            let row_rgb_start = y * width * 3;
+            for x in 0..width {
+                let px_idx = row_rgb_start + x * 3;
+                let out_idx = x * 4;
+                curr_row[out_idx] = pixels[px_idx];
+                curr_row[out_idx + 1] = pixels[px_idx + 1];
+                curr_row[out_idx + 2] = pixels[px_idx + 2];
+                curr_row[out_idx + 3] = 0xFF;
+            }
+        }
 
         let mut best_filter = 0u8;
         let mut best_score = -1i32;
@@ -166,8 +178,8 @@ fn apply_adaptive_png_filter(raw_rgba: &[u8], width: usize, height: usize) -> Ve
             let mut zeros = 0i32;
             for x in 0..row_len {
                 let a = if x >= bpp { curr_row[x - bpp] } else { 0 };
-                let b = if !prev_row.is_empty() { prev_row[x] } else { 0 };
-                let c = if !prev_row.is_empty() && x >= bpp { prev_row[x - bpp] } else { 0 };
+                let b = if y > 0 { prev_row[x] } else { 0 };
+                let c = if y > 0 && x >= bpp { prev_row[x - bpp] } else { 0 };
 
                 let val = match f {
                     0 => curr_row[x],
@@ -190,13 +202,15 @@ fn apply_adaptive_png_filter(raw_rgba: &[u8], width: usize, height: usize) -> Ve
 
         out.push(best_filter);
         out.extend_from_slice(&best_filtered);
+
+        std::mem::swap(&mut prev_row, &mut curr_row);
     }
     out
 }
 
 /// Fast, compliant PNG encoder for 24-bit RGB frames.
-/// Uses adaptive scanline filtering and fdeflate to produce ultra-compact payloads (~200-400 bytes)
-/// that fit into 1-2 BLE GATT chunks, preventing iPixel controller decompression buffer overruns.
+/// Uses streaming row filtering and fdeflate to produce ultra-compact payloads (~200-400 bytes)
+/// without large temporary frame buffer allocations.
 pub fn encode_rgb_to_png(pixels: &[u8], width: usize, height: usize) -> anyhow::Result<Vec<u8>> {
     let rgb_len = width * height * 3;
     let rgba_len = width * height * 4;
@@ -208,24 +222,10 @@ pub fn encode_rgb_to_png(pixels: &[u8], width: usize, height: usize) -> anyhow::
         anyhow::bail!("Invalid frame length: got {}, expected {} (RGB) or {} (RGBA)", pixels.len(), rgb_len, rgba_len);
     };
 
-    let raw_rgba_len = width * height * 4;
-    let mut raw_rgba = Vec::with_capacity(raw_rgba_len);
-
-    if is_rgba {
-        raw_rgba.extend_from_slice(pixels);
-    } else {
-        for i in 0..(width * height) {
-            raw_rgba.push(pixels[i * 3]);
-            raw_rgba.push(pixels[i * 3 + 1]);
-            raw_rgba.push(pixels[i * 3 + 2]);
-            raw_rgba.push(0xFF);
-        }
-    }
-
-    let filtered = apply_adaptive_png_filter(&raw_rgba, width, height);
+    let filtered = apply_adaptive_png_filter(pixels, is_rgba, width, height);
 
     // PNG signature
-    let mut png = Vec::with_capacity(1024);
+    let mut png = Vec::with_capacity(512);
     png.extend_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
     // IHDR Chunk

@@ -289,3 +289,438 @@ pub fn draw_text_centered_2x(buf: &mut MatrixBuffer, s: &str, center_x: i32, y: 
     let start_x = center_x - (w / 2);
     draw_text_2x(buf, s, start_x, y, color);
 }
+
+// =============================================================================
+// MEDIUM-LARGE 11PX PROPORTIONAL FONT (Crafted specifically for Temperature)
+// =============================================================================
+
+fn glyph_bits_temp_11px(c: char) -> Option<(i32, [u8; 11])> {
+    match c {
+        '0' => Some((6, [
+            0b011110,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b011110,
+        ])),
+        '1' => Some((4, [
+            0b0110,
+            0b1110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+            0b0110,
+        ])),
+        '2' => Some((6, [
+            0b011110,
+            0b110011,
+            0b000011,
+            0b000011,
+            0b000110,
+            0b001100,
+            0b011000,
+            0b110000,
+            0b110000,
+            0b111111,
+            0b111111,
+        ])),
+        '3' => Some((6, [
+            0b011110,
+            0b110011,
+            0b000011,
+            0b000011,
+            0b001110,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b110011,
+            0b011110,
+        ])),
+        '4' => Some((6, [
+            0b000110,
+            0b001110,
+            0b010110,
+            0b100110,
+            0b100110,
+            0b111111,
+            0b111111,
+            0b000110,
+            0b000110,
+            0b000110,
+            0b000110,
+        ])),
+        '5' => Some((6, [
+            0b111111,
+            0b110000,
+            0b110000,
+            0b111110,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b110011,
+            0b011110,
+        ])),
+        '6' => Some((6, [
+            0b011110,
+            0b110011,
+            0b110000,
+            0b110000,
+            0b111110,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b011110,
+        ])),
+        '7' => Some((6, [
+            0b111111,
+            0b000011,
+            0b000011,
+            0b000110,
+            0b000110,
+            0b001100,
+            0b001100,
+            0b011000,
+            0b011000,
+            0b011000,
+            0b011000,
+        ])),
+        '8' => Some((6, [
+            0b011110,
+            0b110011,
+            0b110011,
+            0b011110,
+            0b011110,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b011110,
+        ])),
+        '9' => Some((6, [
+            0b011110,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b110011,
+            0b011111,
+            0b000011,
+            0b000011,
+            0b000011,
+            0b110011,
+            0b011110,
+        ])),
+        '-' => Some((4, [
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b1111,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+        ])),
+        '°' => Some((4, [
+            0b0110,
+            0b1001,
+            0b1001,
+            0b0110,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+            0b0000,
+        ])),
+        ' ' => Some((3, [0; 11])),
+        _ => None,
+    }
+}
+
+pub fn draw_temperature_11px(
+    buf: &mut MatrixBuffer,
+    s: &str,
+    start_x: i32,
+    y: i32,
+    color: Rgb888,
+) -> i32 {
+    let mut cur_x = start_x;
+    let char_count = s.chars().count();
+    for (i, c) in s.chars().enumerate() {
+        if let Some((w, rows)) = glyph_bits_temp_11px(c) {
+            for row in 0..11 {
+                let row_bits = rows[row as usize];
+                for col in 0..w {
+                    let shift = (w - 1) - col;
+                    if (row_bits & (1 << shift)) != 0 {
+                        buf.set_pixel(cur_x + col, y + row, color);
+                    }
+                }
+            }
+            cur_x += w;
+        } else {
+            cur_x += draw_char_2x(buf, c, cur_x, y + 1, color);
+        }
+        if i < char_count - 1 {
+            cur_x += 1; // 1px inter-character spacing
+        }
+    }
+    cur_x - start_x
+}
+
+pub fn text_width_temp_11px(s: &str) -> i32 {
+    let mut w = 0;
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if let Some((cw, _)) = glyph_bits_temp_11px(c) {
+            w += cw;
+        } else {
+            w += char_width_2x(c);
+        }
+        if i < chars.len() - 1 {
+            w += 1;
+        }
+    }
+    w
+}
+
+pub fn draw_temperature_centered_11px(
+    buf: &mut MatrixBuffer,
+    s: &str,
+    center_x: i32,
+    y: i32,
+    color: Rgb888,
+) {
+    let w = text_width_temp_11px(s);
+    let start_x = center_x - (w / 2);
+    draw_temperature_11px(buf, s, start_x, y, color);
+}
+
+fn glyph_bits_large_digit(c: char) -> Option<(i32, [u8; 12])> {
+    match c {
+        '0' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1111111,
+            0b0111110,
+        ])),
+        '1' => Some((7, [
+            0b0011100,
+            0b0111100,
+            0b1111100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+            0b0011100,
+        ])),
+        '2' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b0000011,
+            0b0000011,
+            0b0000111,
+            0b0011110,
+            0b0111100,
+            0b1111000,
+            0b1100000,
+            0b1100000,
+            0b1111111,
+            0b1111111,
+        ])),
+        '3' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b0011110,
+            0b0011110,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b1111111,
+            0b0111110,
+        ])),
+        '4' => Some((7, [
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1111111,
+            0b1111111,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+        ])),
+        '5' => Some((7, [
+            0b1111111,
+            0b1111111,
+            0b1100000,
+            0b1100000,
+            0b1111110,
+            0b1111111,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b1111111,
+            0b0111110,
+        ])),
+        '6' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b1100000,
+            0b1100000,
+            0b1111110,
+            0b1111111,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1111111,
+            0b0111110,
+        ])),
+        '7' => Some((7, [
+            0b1111111,
+            0b1111111,
+            0b0000011,
+            0b0000110,
+            0b0001100,
+            0b0011000,
+            0b0011000,
+            0b0110000,
+            0b0110000,
+            0b0110000,
+            0b0110000,
+            0b0110000,
+        ])),
+        '8' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b1100011,
+            0b1100011,
+            0b0111110,
+            0b0111110,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1111111,
+            0b0111110,
+        ])),
+        '9' => Some((7, [
+            0b0111110,
+            0b1111111,
+            0b1100011,
+            0b1100011,
+            0b1100011,
+            0b1111111,
+            0b0111111,
+            0b0000011,
+            0b0000011,
+            0b0000011,
+            0b1111111,
+            0b0111110,
+        ])),
+        ':' => Some((3, [
+            0b000,
+            0b000,
+            0b011,
+            0b011,
+            0b000,
+            0b000,
+            0b000,
+            0b011,
+            0b011,
+            0b000,
+            0b000,
+            0b000,
+        ])),
+        ' ' => Some((3, [0; 12])),
+        _ => None,
+    }
+}
+
+/// Large bold 7x12 digital clock time display
+pub fn draw_time_large(
+    buf: &mut MatrixBuffer,
+    time_str: &str,
+    colon_blink: bool,
+    center_x: i32,
+    start_y: i32,
+    color: Rgb888,
+) {
+    let mut total_w = 0;
+    let chars: Vec<char> = time_str.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let cw = if let Some((w, _)) = glyph_bits_large_digit(c) {
+            w
+        } else {
+            3
+        };
+        total_w += cw;
+        if i < chars.len() - 1 {
+            total_w += 2;
+        }
+    }
+
+    let mut cur_x = center_x - (total_w / 2);
+    for (i, &c) in chars.iter().enumerate() {
+        if c == ':' && !colon_blink {
+            cur_x += 3;
+        } else if let Some((w, rows)) = glyph_bits_large_digit(c) {
+            for row in 0..12 {
+                let row_bits = rows[row as usize];
+                for col in 0..w {
+                    let shift = (w - 1) - col;
+                    if (row_bits & (1 << shift)) != 0 {
+                        buf.set_pixel(cur_x + col, start_y + row, color);
+                    }
+                }
+            }
+            cur_x += w;
+        } else {
+            cur_x += 3;
+        }
+        if i < chars.len() - 1 {
+            cur_x += 2;
+        }
+    }
+}
+
