@@ -12,8 +12,8 @@ pub const WIFI_PASS: &str = "Woofwoof245";
 pub const AP_SSID: &str = "WeatherStation-C6";
 pub const AP_PASS: &str = "12345678";
 
-/// Weather Configuration: fetch every 1 minute (cached in-memory at all other times)
-pub const WEATHER_REFRESH_SECS: u64 = 60; // 1 minute
+/// Weather Configuration: fetch every 15 minutes (cached in-memory at all other times)
+pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes
 
 /// Fallback Geolocation: Central London
 pub const DEFAULT_LATITUDE: f64 = 51.4217201;
@@ -37,6 +37,39 @@ pub const UUID_NOTIFY_CHAR: &str = "0000fa03-0000-1000-8000-00805f9b34fb";
 
 /// Delay in milliseconds between consecutive BLE chunk writes to avoid controller buffer overrun
 pub const BLE_CHUNK_DELAY_MS: u64 = 2;
+
+// =============================================================================
+// HUMAN PRESENCE SENSOR (HLK-LD2420 mmWave Radar)
+// =============================================================================
+
+/// GPIO pin connected to HLK-LD2420 digital OUT pin (fallback GPIO mode)
+pub const RADAR_PRESENCE_GPIO: u8 = 0;
+
+/// Off-delay in seconds after human presence ceases before turning off LEDs
+pub const RADAR_OFF_DELAY_SECS: u64 = 10;
+
+/// UART TX pin on ESP32 connected to LD2420 RX pin
+pub const RADAR_UART_TX_GPIO: u8 = 1;
+
+/// UART RX pin on ESP32 connected to LD2420 TX pin (OT1 on v1.5.3+, OT2 on v1.5.2)
+pub const RADAR_UART_RX_GPIO: u8 = 2;
+
+/// HLK-LD2420 UART baud rate (115200 default for firmware >= v1.5.3)
+pub const RADAR_UART_BAUD: u32 = 115_200;
+
+/// Maximum detection distance in centimeters (0 to disable cutoff).
+/// Configured to 800cm (8.0 meters) to match the full presence distance range.
+pub const RADAR_MAX_DISTANCE_CM: u16 = 800;
+
+/// Minimum detection distance in centimeters (0 to disable cutoff).
+pub const RADAR_MIN_DISTANCE_CM: u16 = 10;
+
+/// Minimum signal energy threshold (0 to disable).
+pub const RADAR_MIN_ENERGY: u16 = 28_000;
+
+/// Onboard WS2812 RGB LED max brightness percentage (1..100%).
+/// 25% provides vibrant color without blinding eye strain.
+pub const ONBOARD_RGB_BRIGHTNESS_PCT: u8 = 25;
 
 // =============================================================================
 // TARGET-SPECIFIC HARDWARE DEFINITIONS

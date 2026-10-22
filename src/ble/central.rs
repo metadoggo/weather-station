@@ -79,7 +79,11 @@ impl BleBridge {
     }
 
     pub fn send_command(&self, cmd: BleCommand) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
-        self.sender.try_send(cmd)
+        let res = self.sender.try_send(cmd);
+        if let Err(ref e) = res {
+            warn!("BLE command queue full, command dropped: {:?}", e);
+        }
+        res
     }
 
     pub fn is_connected(&self) -> bool {
@@ -172,8 +176,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
         info!("Connected to {} successfully! Discovering GATT services...", addr_str);
 
-        // Update stats
-        stats.is_connected.store(true, Ordering::SeqCst);
+        // Record target address (is_connected will be set to true once GATT discovery and worker loop are ready)
         *stats.target_addr.lock().unwrap() = addr_str.clone();
 
         let run_res = block_on(async {
@@ -214,7 +217,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 info!("Found Notify Characteristic: {}. Subscribing...", UUID_NOTIFY_CHAR);
                 let stats_notify = stats.clone();
                 notify_char.on_notify(move |data| {
-                    info!("Received BLE notification from iPixel: {:02x?}", data);
+                    debug!("Received BLE notification from iPixel: {:02x?}", data);
                     // Check for CMD_SET_CURRENT_TIME response (0x8001):
                     // Layout: [len_l, len_h, 0x01, 0x80, LED_TYPE, ...]
                     if data.len() >= 5 && data[2] == 0x01 && data[3] == 0x80 {
@@ -234,53 +237,48 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 }
             }
 
-            // Initialization sequence for iPixel display
-            info!("Sending initialization sequence (Power ON, Brightness 100, Query Matrix Info)...");
-            write_char.write_value(&make_power_cmd(true), false).await?;
-            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
-            write_char.write_value(&make_brightness_cmd(100), false).await?;
-            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
-            // Query matrix type/resolution with CMD 0x8001
+            // Initialization sequence for iPixel display: query matrix resolution with CMD 0x8001
+            info!("Querying iPixel matrix resolution...");
             write_char.write_value(&make_query_time_cmd(12, 0, 0), false).await?;
-            esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
+            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
 
             info!("Ready! Blasting loop active. Ingested frames will be streamed to matrix.");
+            stats.is_connected.store(true, Ordering::SeqCst);
 
             let mut diy_mode_active = false;
+            let mut pending_cmd: Option<BleCommand> = None;
 
             // Command and frame blast loop
             loop {
                 // Poll command queue
-                let mut cmd = match rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(c) => c,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if !stats.is_connected.load(Ordering::Relaxed) {
-                            warn!("BLE client detected disconnection during idle poll. Reconnecting...");
-                            break;
+                let mut cmd = if let Some(pending) = pending_cmd.take() {
+                    pending
+                } else {
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(c) => c,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if !stats.is_connected.load(Ordering::Relaxed) {
+                                warn!("BLE client detected disconnection during idle poll. Reconnecting...");
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        info!("Command channel disconnected. Terminating BLE worker.");
-                        return Ok(());
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            info!("Command channel disconnected. Terminating BLE worker.");
+                            return Ok(());
+                        }
                     }
                 };
 
-                // Drain any queued stale frames so the worker only encodes and blasts the newest frame
+                // Drain any queued stale frames so the worker only encodes and blasts the newest frame.
+                // Stop draining if a non-FrameRgb command (e.g. SetPower) is encountered so it isn't lost.
                 if matches!(cmd, BleCommand::FrameRgb { .. }) {
                     while let Ok(newer) = rx.try_recv() {
                         if matches!(newer, BleCommand::FrameRgb { .. }) {
                             cmd = newer;
                         } else {
-                            match newer {
-                                BleCommand::SetPower(on) => {
-                                    let _ = write_char.write_value(&make_power_cmd(on), false).await;
-                                }
-                                BleCommand::SetBrightness(b) => {
-                                    let _ = write_char.write_value(&make_brightness_cmd(b), false).await;
-                                }
-                                other => cmd = other,
-                            }
+                            pending_cmd = Some(newer);
+                            break;
                         }
                     }
                 }
@@ -289,11 +287,27 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 let packet_to_blast = match cmd {
                     BleCommand::RawPacket(pkt) => pkt,
                     BleCommand::SetPower(on) => {
-                        diy_mode_active = false;
-                        make_power_cmd(on)
+                        let pkt = make_power_cmd(on);
+                        info!("⚡ BLE executing: SetPower({}) [packet: {:02x?}]", on, pkt);
+                        if !on {
+                            diy_mode_active = false;
+                            // Allow 100ms for the preceding black frame to finish decoding into the display buffer
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
+                            info!("🌙 Sleep sequence: dimming brightness to 0% and disabling DIY mode...");
+                            let _ = write_char.write_value(&make_brightness_cmd(0), false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(40);
+                            let _ = write_char.write_value(&make_diy_mode_cmd(false), false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(40);
+                        } else {
+                            info!("☀️ Wake sequence: enabling DIY mode for matrix display...");
+                            let _ = write_char.write_value(&make_diy_mode_cmd(true), false).await;
+                            diy_mode_active = true;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                        }
+                        pkt
                     }
                     BleCommand::SetBrightness(b) => {
-                        diy_mode_active = false;
+                        info!("🔆 BLE executing: SetBrightness({})", b);
                         make_brightness_cmd(b)
                     }
                     BleCommand::SetDiyMode(m) => {

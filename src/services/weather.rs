@@ -1,7 +1,7 @@
+use log::*;
+use serde::Deserialize;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use serde::Deserialize;
-use log::*;
 
 use super::geo::GeoLocation;
 use super::http::http_get;
@@ -151,20 +151,28 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
 
     let json_str = http_get(&url)?;
 
-    let clean_json = if let Some(idx) = json_str.find('{') {
-        &json_str[idx..]
-    } else {
-        json_str.trim()
-    };
+    let clean_json = json_str.trim();
 
-    if !clean_json.starts_with('{') {
+    if clean_json.starts_with('<') || !clean_json.starts_with('{') {
         anyhow::bail!(
-            "Open-Meteo returned non-JSON response: {:?}",
+            "Open-Meteo returned non-JSON/HTML response (len: {}): {:?}",
+            clean_json.len(),
             &clean_json[..clean_json.len().min(120)]
         );
     }
 
-    let parsed: OpenMeteoResponse = serde_json::from_str(clean_json)?;
+    let parsed: OpenMeteoResponse = match serde_json::from_str(clean_json) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            warn!(
+                "Failed to deserialize Open-Meteo JSON (len: {}): {:?}. Preview: {:?}",
+                clean_json.len(),
+                e,
+                &clean_json[..clean_json.len().min(120)]
+            );
+            return Err(e.into());
+        }
+    };
 
     let utc_offset = parsed.utc_offset_seconds.unwrap_or(0);
 
@@ -180,7 +188,12 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
         let dirs = hourly.wind_direction_10m.unwrap_or_default();
         let is_days = hourly.is_day.unwrap_or_default();
 
-        let first_date = hourly.time.first().and_then(|s| s.split('T').next()).unwrap_or("").to_string();
+        let first_date = hourly
+            .time
+            .first()
+            .and_then(|s| s.split('T').next())
+            .unwrap_or("")
+            .to_string();
 
         for i in 0..count {
             let t_str = &hourly.time[i];
@@ -196,7 +209,12 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
                 0
             };
 
-            let is_day_val = is_days.get(i).copied().flatten().unwrap_or(if hour >= 7 && hour < 19 { 1 } else { 0 }) == 1;
+            let is_day_val = is_days
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(if hour >= 7 && hour < 19 { 1 } else { 0 })
+                == 1;
 
             forecasts.push(HourlyForecast {
                 hour,
@@ -216,7 +234,10 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
         anyhow::bail!("Open-Meteo returned 0 hourly forecast entries");
     }
 
-    info!("Fetched {} hourly weather entries from Open-Meteo", forecasts.len());
+    info!(
+        "Fetched {} hourly weather entries from Open-Meteo",
+        forecasts.len()
+    );
 
     Ok(WeatherData {
         hourly: forecasts,
@@ -250,4 +271,3 @@ pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
 
     Ok(data)
 }
-

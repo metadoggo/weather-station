@@ -75,9 +75,9 @@ pub fn make_power_cmd(on: bool) -> Vec<u8> {
     make_payload(CMD_SET_POWER, &[if on { 0x01 } else { 0x00 }])
 }
 
-/// Set display brightness (1 to 100)
+/// Set display brightness (0 to 100)
 pub fn make_brightness_cmd(brightness: u8) -> Vec<u8> {
-    let val = brightness.clamp(1, 100);
+    let val = brightness.min(100);
     make_payload(CMD_SET_BRIGHTNESS, &[val])
 }
 

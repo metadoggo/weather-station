@@ -40,15 +40,23 @@ impl WifiManager {
         info!("Attempting connection to Wi-Fi SSID '{}'...", WIFI_SSID);
         let mut ip_str = String::new();
 
-        // Retry connection up to 3 times with backoff
-        for attempt in 1..=3 {
-            info!("Wi-Fi connection attempt {}/3...", attempt);
+        // Retry connection up to 5 times with backoff
+        for attempt in 1..=5 {
+            info!("Wi-Fi connection attempt {}/5...", attempt);
+            let _ = wifi.disconnect();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+
             match wifi.connect() {
                 Ok(_) => match wifi.wait_netif_up() {
                     Ok(_) => {
                         let ip_info = wifi.wifi().sta_netif().get_ip_info()?;
                         ip_str = ip_info.ip.to_string();
                         info!("Connected to Wi-Fi! Assigned IP: {}", ip_str);
+
+                        // Use default stable Wi-Fi power mode (WIFI_PS_NONE) to avoid TCP stream drops alongside BLE coexistence
+                        unsafe {
+                            let _ = esp_idf_sys::esp_wifi_set_ps(esp_idf_sys::wifi_ps_type_t_WIFI_PS_NONE);
+                        }
                         break;
                     }
                     Err(e) => {
@@ -59,8 +67,8 @@ impl WifiManager {
                     warn!("Wi-Fi connect failed on attempt {}: {:?}", attempt, e);
                 }
             }
-            if attempt < 3 {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
+            if attempt < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
             }
         }
 

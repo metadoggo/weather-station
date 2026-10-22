@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use esp_idf_hal::gpio::{IOPin, PinDriver};
 use esp_idf_hal::prelude::Peripherals;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
@@ -11,10 +12,12 @@ use school_weather_station::ble::{run_ble_central_task, BleBridge, BleCommand};
 use school_weather_station::config::station_96x32::{
     MATRIX_HEIGHT, MATRIX_WIDTH, SCREEN_ROTATION_SECS,
 };
-use school_weather_station::config::WEATHER_REFRESH_SECS;
+use school_weather_station::config::{
+    ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
+};
 use school_weather_station::services::{
-    fetch_weather, get_daylight_phase, get_next_sun_event, resolve_location, DaylightPhase,
-    ExponentialBackoff, WeatherData,
+    distance_to_rgb, fetch_weather, get_daylight_phase, get_next_sun_event, resolve_location,
+    DaylightPhase, ExponentialBackoff, RadarService, RgbLedDriver, WeatherData,
 };
 use school_weather_station::weather::{
     render_frame_96x32, select_8h_forecast_slots, CurrentInfo, MatrixBuffer,
@@ -57,6 +60,45 @@ fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
 
+    // Seed initial clock to modern baseline epoch (October 2026) so TLS certificates validate before NTP sync
+    let mut current_epoch: libc::time_t = 0;
+    unsafe {
+        libc::time(&mut current_epoch);
+    }
+    if current_epoch < 1700000000 {
+        let tv = esp_idf_sys::timeval {
+            tv_sec: 1792598000, // October 2026 baseline epoch
+            tv_usec: 0,
+        };
+        unsafe {
+            esp_idf_sys::settimeofday(&tv, core::ptr::null());
+        }
+    }
+
+    // Suppress verbose NimBLE GATT / BLE stack logs (set to WARN)
+    unsafe {
+        esp_idf_sys::esp_log_level_set(
+            b"NimBLE\0".as_ptr() as *const _,
+            esp_idf_sys::esp_log_level_t_ESP_LOG_WARN,
+        );
+        esp_idf_sys::esp_log_level_set(
+            b"esp32_nimble\0".as_ptr() as *const _,
+            esp_idf_sys::esp_log_level_t_ESP_LOG_WARN,
+        );
+        esp_idf_sys::esp_log_level_set(
+            b"NimBLEDevice\0".as_ptr() as *const _,
+            esp_idf_sys::esp_log_level_t_ESP_LOG_WARN,
+        );
+        esp_idf_sys::esp_log_level_set(
+            b"NimBLEClient\0".as_ptr() as *const _,
+            esp_idf_sys::esp_log_level_t_ESP_LOG_WARN,
+        );
+        esp_idf_sys::esp_log_level_set(
+            b"NimBLEScan\0".as_ptr() as *const _,
+            esp_idf_sys::esp_log_level_t_ESP_LOG_WARN,
+        );
+    }
+
     info!("============================================================");
     info!("  ESP32-C6 Station Weather Station (iPixel 96x32 LED Matrix)");
     info!("============================================================");
@@ -65,23 +107,34 @@ fn main() -> anyhow::Result<()> {
     let sys_loop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take().ok();
 
+    // Initialize HLK-LD2420 mmWave Radar via UART1 (GPIO 1 TX -> Radar RX, GPIO 2 RX <- Radar TX)
+    let radar = RadarService::new();
+    let tx_pin = peripherals.pins.gpio1.downgrade();
+    let rx_pin = peripherals.pins.gpio2.downgrade();
+    if let Err(e) = radar.start_worker(peripherals.uart1, tx_pin, rx_pin, RADAR_UART_BAUD) {
+        error!("Failed to start HLK-LD2420 Radar UART driver: {:?}", e);
+    }
+
+    // Initialize onboard WS2812 RGB LED on GPIO 8 (RMT channel 0) and status indicator on GPIO 15
+    let mut rgb_led = RgbLedDriver::new(peripherals.rmt.channel0, peripherals.pins.gpio8)?;
+    let mut led_gpio15 = PinDriver::output(peripherals.pins.gpio15)?;
+    let _ = led_gpio15.set_low(); // Start with LED OFF
+    info!("💡 Onboard WS2812 RGB LED (GPIO 8) & status LED (GPIO 15) initialized");
+
     // 1. Connect to Wi-Fi
     let wifi_mgr = WifiManager::new(peripherals.modem, sys_loop, nvs)?;
     let local_ip = wifi_mgr.ip_address.clone();
     info!("Wi-Fi connection established. Local IP: {}", local_ip);
 
-    // 2. Initialize SNTP for live time synchronization with authoritative timeservers (Apple stratum-1)
-    let sntp_conf = SntpConf {
-        servers: ["time.apple.com"],
-        ..Default::default()
-    };
+    // 2. Initialize SNTP for live time synchronization with authoritative NTP pool servers
+    let sntp_conf = SntpConf::default();
     let _sntp = EspSntp::new_with_callback(&sntp_conf, |duration| {
         info!(
-            "🕒 Authoritative time synchronized via NTP (Apple time.apple.com, epoch: {})",
+            "🕒 Authoritative time synchronized via NTP (pool.ntp.org, epoch: {})",
             duration.as_secs()
         );
     })?;
-    info!("SNTP time client initialized with authoritative server: time.apple.com");
+    info!("SNTP time client initialized with global NTP pool (pool.ntp.org)");
 
     // Wait for SNTP initial sync (up to 10 seconds)
     for i in 0..100 {
@@ -106,9 +159,9 @@ fn main() -> anyhow::Result<()> {
     // 4. Initialize weather store with baseline school day data wrapped in Arc to avoid deep cloning
     let weather_store = Arc::new(Mutex::new(Arc::new(WeatherData::default_school_day())));
 
-    // 5. Initialize BLE Command Pipeline & Bridge for 96x32 Matrix (queue depth 1 prevents RAM bloat)
+    // 5. Initialize BLE Command Pipeline & Bridge for 96x32 Matrix
     // Starting BLE after Wi-Fi prevents 2.4GHz antenna contention during Wi-Fi association
-    let (bridge, ble_rx) = BleBridge::with_dimensions(1, MATRIX_WIDTH, MATRIX_HEIGHT);
+    let (bridge, ble_rx) = BleBridge::with_dimensions(8, MATRIX_WIDTH, MATRIX_HEIGHT);
     let bridge = Arc::new(bridge);
 
     let ble_stats = bridge.stats.clone();
@@ -161,6 +214,10 @@ fn main() -> anyhow::Result<()> {
     let mut second_counter: u32 = 0;
     let mut last_minute: i32 = -1;
     let mut last_brightness: Option<u8> = None;
+    let mut last_power: Option<bool> = None;
+    let mut last_presence_active: Option<bool> = None;
+    let mut last_presence_time: Option<std::time::Instant> = Some(std::time::Instant::now());
+    let mut last_presence_log_time = std::time::Instant::now();
     let mut was_connected = false;
 
     loop {
@@ -171,6 +228,28 @@ fn main() -> anyhow::Result<()> {
 
         let (day_str, date_day_str, date_mon_str, time_str, current_hour, current_sec) =
             get_local_time_and_date(utc_offset);
+
+        // 1. Read HLK-LD2420 radar presence sensor via UART telemetry
+        let pin_detected = radar.is_present();
+        let now_instant = std::time::Instant::now();
+        if pin_detected {
+            last_presence_time = Some(now_instant);
+        }
+
+        let is_presence_active = match last_presence_time {
+            Some(t) => now_instant.duration_since(t) < Duration::from_secs(RADAR_OFF_DELAY_SECS),
+            None => false,
+        };
+
+        // Synchronize onboard LEDs with human presence & distance:
+        // WS2812 RGB LED (GPIO 8): ranges from Red (0.2m) to Ice Blue (8.0m) when presence active, OFF when clear
+        // Status LED (GPIO 15): digital HIGH when active, LOW when clear
+        rgb_led.update_presence(is_presence_active, radar.distance_cm(), ONBOARD_RGB_BRIGHTNESS_PCT);
+        if is_presence_active {
+            let _ = led_gpio15.set_high();
+        } else {
+            let _ = led_gpio15.set_low();
+        }
 
         // Calculate solar elevation angle and daylight phase
         let mut now_epoch: libc::time_t = 0;
@@ -185,30 +264,70 @@ fn main() -> anyhow::Result<()> {
         };
         let target_brightness = daylight_phase.target_brightness_pct();
 
-        // Automatically sync power state with BLE matrix
+        // Display power is ON only if human presence is active AND daylight phase > 0%
+        let desired_power = is_presence_active && target_brightness > 0;
+
+        // Frequent presence telemetry log (every 2s or on state transition)
+        let hold_remaining = match last_presence_time {
+            Some(t) => RADAR_OFF_DELAY_SECS.saturating_sub(now_instant.duration_since(t).as_secs()),
+            None => 0,
+        };
+        if last_presence_active != Some(is_presence_active)
+            || last_presence_log_time.elapsed() >= Duration::from_secs(2)
+        {
+            last_presence_log_time = now_instant;
+            last_presence_active = Some(is_presence_active);
+            let (r, g, b) = if is_presence_active {
+                distance_to_rgb(radar.distance_cm(), ONBOARD_RGB_BRIGHTNESS_PCT)
+            } else {
+                (0, 0, 0)
+            };
+            info!(
+                "🎯 Presence: {} | Radar: {} | Dist: {}cm | Energy: {} | LED: #{:02X}{:02X}{:02X} | Hold: {}s | Display: {}",
+                if is_presence_active { "ACTIVE" } else { "IDLE" },
+                if pin_detected { "DETECTED" } else { "NONE" },
+                radar.distance_cm(),
+                radar.energy(),
+                r, g, b,
+                hold_remaining,
+                if desired_power { "ON" } else { "OFF" }
+            );
+        }
+
+        // Automatically sync power state and brightness with BLE matrix
         let is_connected = bridge.is_connected();
         if is_connected {
-            let needs_update = !was_connected || last_brightness != Some(target_brightness);
+            let power_changed = last_power != Some(desired_power);
+            let brightness_changed = desired_power && last_brightness != Some(target_brightness);
+            let needs_update = !was_connected || power_changed || brightness_changed;
+
             if needs_update {
-                let res = if target_brightness == 0 {
+                if desired_power {
                     info!(
-                        "🌙 Sun elevation {:.1}° -> Phase: {} (0% - Night). Turning matrix OFF.",
-                        sun_elevation,
-                        daylight_phase.name()
-                    );
-                    bridge.send_command(BleCommand::SetPower(false))
-                } else {
-                    info!(
-                        "☀️ Sun elevation {:.1}° -> Phase: {} ({}%). Powering display ON.",
-                        sun_elevation,
-                        daylight_phase.name(),
+                        "💡 Human presence active! Powering display ON (brightness: {}%).",
                         target_brightness
                     );
-                    bridge.send_command(BleCommand::SetPower(true))
-                };
-                if res.is_ok() {
-                    last_brightness = Some(target_brightness);
+                    let _ = bridge.send_command(BleCommand::SetPower(true));
+                    let _ = bridge.send_command(BleCommand::SetBrightness(target_brightness));
+                    last_frame_pixels.clear(); // Force immediate redraw on wake
+                } else {
+                    if !is_presence_active {
+                        info!("🚶 No human presence detected. Blanking and powering display OFF.");
+                    } else {
+                        info!("🌙 Night phase (0%). Blanking and powering display OFF.");
+                    }
+                    // Blank the active DIY frame buffer with black pixels so LEDs physically extinguish
+                    matrix_buffer.clear();
+                    let _ = bridge.send_command(BleCommand::FrameRgb {
+                        rgb: matrix_buffer.pixels.clone(),
+                        width: MATRIX_WIDTH,
+                        height: MATRIX_HEIGHT,
+                    });
+                    last_frame_pixels.clear();
+                    let _ = bridge.send_command(BleCommand::SetPower(false));
                 }
+                last_power = Some(desired_power);
+                last_brightness = Some(target_brightness);
             }
         }
         was_connected = is_connected;
@@ -241,28 +360,19 @@ fn main() -> anyhow::Result<()> {
         let cycle_tick = second_counter % cycle_ticks;
         let panel_index = if cycle_tick < ticks_per_panel { 0 } else { 1 };
 
-        if is_connected {
-            if target_brightness == 0 {
-                // Night mode: clear frame buffer to black.
-                if matrix_buffer.pixels.iter().any(|&p| p != 0) {
-                    matrix_buffer.clear();
-                }
-            } else {
-                // Animate weather icons at 1 fps (loop delay is 500ms -> 2 ticks/sec)
-                let anim_tick = (second_counter / 2) as usize;
+        // Render and stream frames to BLE matrix (only when connected and powered ON)
+        if is_connected && desired_power {
+            // Animate weather icons at 1 fps (loop delay is 500ms -> 2 ticks/sec)
+            let anim_tick = (second_counter / 2) as usize;
 
-                // Render active panel onto the 96x32 matrix buffer
-                render_frame_96x32(
-                    &mut matrix_buffer,
-                    &current_info,
-                    &slots,
-                    panel_index,
-                    anim_tick,
-                );
-
-                // Apply software brightness scaling directly to pixel buffer
-                matrix_buffer.apply_brightness(target_brightness);
-            }
+            // Render active panel onto the 96x32 matrix buffer
+            render_frame_96x32(
+                &mut matrix_buffer,
+                &current_info,
+                &slots,
+                panel_index,
+                anim_tick,
+            );
 
             // Frame deduplication: only clone and blast if rendered pixels actually changed!
             if matrix_buffer.pixels != last_frame_pixels {
@@ -281,10 +391,14 @@ fn main() -> anyhow::Result<()> {
             last_minute = current_min;
             let panel_names = ["Current Info", "Unified Charts"];
             info!(
-                "[Station 96x32 Heartbeat] Time: {} | Day: {} | Panel: {} | Sun: {:.1}° ({}) | Brightness: {}% | BLE: {}",
+                "[Station 96x32 Heartbeat] Time: {} | Day: {} | Panel: {} | Presence: {} (dist: {}cm, energy: {}) | Power: {} | Sun: {:.1}° ({}) | Brightness: {}% | BLE: {}",
                 time_str,
                 current_info.day_str,
                 panel_names[panel_index],
+                if pin_detected { "DETECTED" } else if is_presence_active { "HOLD" } else { "NONE" },
+                radar.distance_cm(),
+                radar.energy(),
+                if desired_power { "ON" } else { "OFF" },
                 sun_elevation,
                 daylight_phase.name(),
                 target_brightness,
@@ -292,7 +406,19 @@ fn main() -> anyhow::Result<()> {
             );
         }
 
-        std::thread::sleep(Duration::from_millis(500));
-        second_counter = second_counter.wrapping_add(1);
+        if desired_power {
+            std::thread::sleep(Duration::from_millis(500));
+            second_counter = second_counter.wrapping_add(1);
+        } else {
+            // High-frequency polling (every 100ms) while asleep so radar wakeups are immediate
+            for _ in 0..10 {
+                if radar.is_present() {
+                    last_presence_time = Some(std::time::Instant::now());
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            second_counter = second_counter.wrapping_add(2);
+        }
     }
 }
