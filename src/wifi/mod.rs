@@ -56,6 +56,35 @@ impl WifiManager {
                         // Use default stable Wi-Fi power mode (WIFI_PS_NONE) to avoid TCP stream drops alongside BLE coexistence
                         unsafe {
                             let _ = esp_idf_sys::esp_wifi_set_ps(esp_idf_sys::wifi_ps_type_t_WIFI_PS_NONE);
+
+                            // Configure secondary fallback public DNS server (8.8.8.8) in lwIP
+                            let mut dns_addr: esp_idf_sys::esp_ip_addr_t = core::mem::zeroed();
+                            dns_addr.type_ = esp_idf_sys::lwip_ip_addr_type_IPADDR_TYPE_V4 as u8;
+                            dns_addr.u_addr.ip4.addr = 0x08080808; // 8.8.8.8
+                            esp_idf_sys::dns_setserver(1, &dns_addr as *const _ as *const _);
+
+                            // Register automatic reconnect handler for WIFI_EVENT_STA_DISCONNECTED
+                            unsafe extern "C" fn on_wifi_disconnect(
+                                _arg: *mut core::ffi::c_void,
+                                event_base: esp_idf_sys::esp_event_base_t,
+                                event_id: i32,
+                                _event_data: *mut core::ffi::c_void,
+                            ) {
+                                if event_base == esp_idf_sys::WIFI_EVENT
+                                    && event_id == esp_idf_sys::wifi_event_t_WIFI_EVENT_STA_DISCONNECTED as i32
+                                {
+                                    warn!("📡 Wi-Fi disconnected! Triggering automatic reconnect...");
+                                    let _ = esp_idf_sys::esp_wifi_connect();
+                                }
+                            }
+
+                            let _ = esp_idf_sys::esp_event_handler_instance_register(
+                                esp_idf_sys::WIFI_EVENT,
+                                esp_idf_sys::wifi_event_t_WIFI_EVENT_STA_DISCONNECTED as i32,
+                                Some(on_wifi_disconnect),
+                                core::ptr::null_mut(),
+                                core::ptr::null_mut(),
+                            );
                         }
                         break;
                     }

@@ -261,7 +261,23 @@ pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
         }
     }
 
-    // 2. Fetch fresh forecast: Open-Meteo
+    // 2. Ensure Wi-Fi station is associated before making HTTP request
+    unsafe {
+        let mut ap_info: esp_idf_sys::wifi_ap_record_t = core::mem::zeroed();
+        if esp_idf_sys::esp_wifi_sta_get_ap_info(&mut ap_info) != esp_idf_sys::ESP_OK {
+            warn!("⚠️ Wi-Fi station not associated before weather fetch! Triggering reconnect...");
+            let _ = esp_idf_sys::esp_wifi_connect();
+            for _ in 0..40 {
+                esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
+                if esp_idf_sys::esp_wifi_sta_get_ap_info(&mut ap_info) == esp_idf_sys::ESP_OK {
+                    info!("Wi-Fi reconnected successfully before fetch!");
+                    break;
+                }
+            }
+        }
+    }
+
+    // 3. Fetch fresh forecast: Open-Meteo
     let data = fetch_weather_open_meteo(loc)?;
 
     // 3. Cache freshly fetched data for 1 minute

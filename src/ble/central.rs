@@ -79,11 +79,24 @@ impl BleBridge {
     }
 
     pub fn send_command(&self, cmd: BleCommand) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
-        let res = self.sender.try_send(cmd);
-        if let Err(ref e) = res {
-            warn!("BLE command queue full, command dropped: {:?}", e);
+        match cmd {
+            BleCommand::SetPower(_) | BleCommand::SetBrightness(_) => {
+                // Control commands must NEVER be dropped due to queue congestion!
+                // If try_send fails, fall back to blocking send so power states are 100% guaranteed.
+                if let Err(std::sync::mpsc::TrySendError::Full(c)) = self.sender.try_send(cmd) {
+                    warn!("BLE queue congested, forcing blocking delivery for control command");
+                    let _ = self.sender.send(c);
+                }
+                Ok(())
+            }
+            _ => {
+                let res = self.sender.try_send(cmd);
+                if let Err(ref e) = res {
+                    debug!("BLE frame dropped (newer frame queued): {:?}", e);
+                }
+                res
+            }
         }
-        res
     }
 
     pub fn is_connected(&self) -> bool {
@@ -254,30 +267,32 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 let mut cmd = if let Some(pending) = pending_cmd.take() {
                     pending
                 } else {
-                    match rx.recv_timeout(Duration::from_millis(50)) {
+                    match rx.try_recv() {
                         Ok(c) => c,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
                             if !stats.is_connected.load(Ordering::Relaxed) {
                                 warn!("BLE client detected disconnection during idle poll. Reconnecting...");
                                 break;
                             }
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(20);
                             continue;
                         }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             info!("Command channel disconnected. Terminating BLE worker.");
                             return Ok(());
                         }
                     }
                 };
 
-                // Drain any queued stale frames so the worker only encodes and blasts the newest frame.
-                // Stop draining if a non-FrameRgb command (e.g. SetPower) is encountered so it isn't lost.
+                // Drain any queued stale frames so the worker only processes the newest data.
+                // If a non-FrameRgb command (e.g. SetPower or SetBrightness) is in the queue,
+                // immediately prioritize it over obsolete display frames.
                 if matches!(cmd, BleCommand::FrameRgb { .. }) {
                     while let Ok(newer) = rx.try_recv() {
                         if matches!(newer, BleCommand::FrameRgb { .. }) {
                             cmd = newer;
                         } else {
-                            pending_cmd = Some(newer);
+                            cmd = newer;
                             break;
                         }
                     }
@@ -289,19 +304,13 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                     BleCommand::SetPower(on) => {
                         let pkt = make_power_cmd(on);
                         info!("⚡ BLE executing: SetPower({}) [packet: {:02x?}]", on, pkt);
+                        diy_mode_active = false;
                         if !on {
-                            diy_mode_active = false;
-                            // Allow 100ms for the preceding black frame to finish decoding into the display buffer
+                            // 1. Give any in-flight PNG frame decode 100ms to completely finish in the iPixel MCU
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
-                            info!("🌙 Sleep sequence: dimming brightness to 0% and disabling DIY mode...");
-                            let _ = write_char.write_value(&make_brightness_cmd(0), false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(40);
-                            let _ = write_char.write_value(&make_diy_mode_cmd(false), false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(40);
-                        } else {
-                            info!("☀️ Wake sequence: enabling DIY mode for matrix display...");
-                            let _ = write_char.write_value(&make_diy_mode_cmd(true), false).await;
-                            diy_mode_active = true;
+                            // 2. Transmit power-off command, followed by an immediate 30ms confirmation packet
+                            // to guarantee reception without relying on a single lossy BLE packet
+                            let _ = write_char.write_value(&pkt, false).await;
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
                         }
                         pkt
