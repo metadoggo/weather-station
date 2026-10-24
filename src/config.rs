@@ -46,7 +46,7 @@ pub const BLE_CHUNK_DELAY_MS: u64 = 4;
 pub const RADAR_PRESENCE_GPIO: u8 = 0;
 
 /// Off-delay in seconds after human presence ceases before powering off the iPixel display
-pub const RADAR_OFF_DELAY_SECS: u64 = 2;
+pub const RADAR_OFF_DELAY_SECS: u64 = 15;
 
 /// UART TX pin on ESP32 connected to LD2420 RX pin
 pub const RADAR_UART_TX_GPIO: u8 = 1;
@@ -62,10 +62,14 @@ pub const RADAR_UART_BAUD: u32 = 115_200;
 pub const RADAR_MAX_DISTANCE_CM: u16 = 500;
 
 /// Minimum detection distance in centimeters (0 to disable cutoff).
-pub const RADAR_MIN_DISTANCE_CM: u16 = 10;
+/// 20cm to eliminate casing/chassis proximity noise.
+pub const RADAR_MIN_DISTANCE_CM: u16 = 20;
 
-/// Minimum signal energy threshold (0 to disable).
-pub const RADAR_MIN_ENERGY: u16 = 18_000;
+/// Minimum signal energy threshold for target distance gate (0 to disable).
+pub const RADAR_MIN_ENERGY: u16 = 200;
+
+/// Minimum signal energy threshold specifically for Gate 0 (0..75cm) due to direct antenna coupling.
+pub const RADAR_GATE0_MIN_ENERGY: u16 = 15_000;
 
 /// Onboard WS2812 RGB LED max brightness percentage (1..100%).
 /// 25% provides vibrant color without blinding eye strain.

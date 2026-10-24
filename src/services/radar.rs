@@ -9,7 +9,9 @@ use esp_idf_hal::uart::UartDriver;
 use esp_idf_hal::units::Hertz;
 use log::*;
 
-use crate::config::{RADAR_MAX_DISTANCE_CM, RADAR_MIN_DISTANCE_CM, RADAR_MIN_ENERGY};
+use crate::config::{
+    RADAR_GATE0_MIN_ENERGY, RADAR_MAX_DISTANCE_CM, RADAR_MIN_DISTANCE_CM, RADAR_MIN_ENERGY,
+};
 
 pub const REPORT_HEADER: [u8; 4] = [0xF4, 0xF3, 0xF2, 0xF1];
 pub const REPORT_FOOTER: [u8; 4] = [0xF8, 0xF7, 0xF6, 0xF5];
@@ -24,6 +26,15 @@ pub const CMD_SET_ENERGY_MODE: [u8; 18] = [
 ];
 pub const CMD_DISABLE_CONF: [u8; 12] = [
     0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xFE, 0x00, 0x04, 0x03, 0x02, 0x01,
+];
+/// Configures hardware gate limits for a 5m room:
+/// Min Gate = 1 (~75cm, rejects antenna crosstalk), Max Gate = 6 (~525cm, 5m room boundary), Timeout = 15s
+pub const CMD_SET_GATE_LIMITS_5M: [u8; 30] = [
+    0xFD, 0xFC, 0xFB, 0xFA, 0x14, 0x00, 0x07, 0x00, // Header (4) + Len 20 (2) + Cmd 0x0007 (2)
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00,             // Reg 0 (Min Gate): 1 (~75cm)
+    0x01, 0x00, 0x06, 0x00, 0x00, 0x00,             // Reg 1 (Max Gate): 6 (~525cm, 5m room limit)
+    0x04, 0x00, 0x0F, 0x00, 0x00, 0x00,             // Reg 4 (Timeout): 15 seconds
+    0x04, 0x03, 0x02, 0x01,                         // Footer (4)
 ];
 
 #[derive(Clone)]
@@ -93,11 +104,13 @@ impl RadarService {
             .spawn(move || {
                 info!("📡 HLK-LD2420 radar UART telemetry parser active!");
 
-                // Attempt to send configuration command to ensure LD2420 is streaming binary frames
+                // Attempt to send configuration command to ensure LD2420 is streaming binary frames with 5m room limits
                 FreeRtos::delay_ms(200);
                 let _ = uart.write(&CMD_ENABLE_CONF);
                 FreeRtos::delay_ms(50);
                 let _ = uart.write(&CMD_SET_ENERGY_MODE);
+                FreeRtos::delay_ms(50);
+                let _ = uart.write(&CMD_SET_GATE_LIMITS_5M);
                 FreeRtos::delay_ms(50);
                 let _ = uart.write(&CMD_DISABLE_CONF);
 
@@ -107,6 +120,12 @@ impl RadarService {
                 let mut last_valid_frame = Instant::now();
                 let mut last_state_log: Option<u8> = None;
                 let mut last_periodic_log = Instant::now();
+
+                // Multi-frame debounce counters: require sustained frames to change detection state
+                let mut consecutive_detects: u8 = 0;
+                let mut consecutive_clears: u8 = 0;
+                const DETECT_DEBOUNCE_FRAMES: u8 = 3; // ~300ms of continuous detection to assert presence
+                const CLEAR_DEBOUNCE_FRAMES: u8 = 4;  // ~400ms of continuous absence to clear presence
 
                 loop {
                     let mut temp = [0u8; 128];
@@ -145,7 +164,11 @@ impl RadarService {
                     if ring_len >= 3 {
                         let text = String::from_utf8_lossy(&ring_buf[..ring_len]);
                         if text.contains("OFF") {
-                            is_detected.store(false, Ordering::Relaxed);
+                            consecutive_clears = consecutive_clears.saturating_add(1);
+                            consecutive_detects = 0;
+                            if consecutive_clears >= CLEAR_DEBOUNCE_FRAMES {
+                                is_detected.store(false, Ordering::Relaxed);
+                            }
                             last_valid_frame = Instant::now();
                             if last_state_log != Some(0) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
                                 last_state_log = Some(0);
@@ -153,7 +176,11 @@ impl RadarService {
                                 // info!("🎯 [LD2420 ASCII] Target: NONE (OFF)");
                             }
                         } else if text.contains("ON") {
-                            is_detected.store(true, Ordering::Relaxed);
+                            consecutive_detects = consecutive_detects.saturating_add(1);
+                            consecutive_clears = 0;
+                            if consecutive_detects >= DETECT_DEBOUNCE_FRAMES {
+                                is_detected.store(true, Ordering::Relaxed);
+                            }
                             last_valid_frame = Instant::now();
                             if last_state_log != Some(1) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
                                 last_state_log = Some(1);
@@ -205,25 +232,74 @@ impl RadarService {
                                 if !payload.is_empty() {
                                     let target_state = payload[0];
                                     let mut dist = 0u16;
-                                    let mut energy = 0u16;
 
                                     if payload.len() >= 3 {
                                         dist = u16::from_le_bytes([payload[1], payload[2]]);
                                         target_distance_cm.store(dist, Ordering::Relaxed);
                                     }
-                                    if payload.len() >= 5 {
-                                        energy = u16::from_le_bytes([payload[3], payload[4]]);
-                                        target_energy.store(energy, Ordering::Relaxed);
+
+                                    // Decode 16 distance gate energies (each uint16 LE).
+                                    // Gate resolution is ~75cm per gate:
+                                    // Gate 0: 0..75cm, Gate 1: 75..150cm, Gate 2: 150..225cm, etc.
+                                    let mut gate_energies = [0u16; 16];
+                                    let mut max_energy = 0u16;
+                                    for i in 0..16 {
+                                        let offset = 3 + i * 2;
+                                        if payload.len() >= offset + 2 {
+                                            let e = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
+                                            gate_energies[i] = e;
+                                            if e > max_energy {
+                                                max_energy = e;
+                                            }
+                                        }
                                     }
 
-                                    // Filter out back-lobe bleed and out-of-range targets
-                                    let in_range = (RADAR_MAX_DISTANCE_CM == 0 || dist <= RADAR_MAX_DISTANCE_CM)
-                                        && (RADAR_MIN_DISTANCE_CM == 0 || dist >= RADAR_MIN_DISTANCE_CM);
-                                    let has_sufficient_energy =
-                                        RADAR_MIN_ENERGY == 0 || energy >= RADAR_MIN_ENERGY;
+                                    let target_gate = ((dist as usize) / 75).min(15);
 
-                                    let detected = target_state > 0 && in_range && has_sufficient_energy;
-                                    is_detected.store(detected, Ordering::Relaxed);
+                                    // 3-Gate Windowing: evaluate target gate along with adjacent gates (g-1, g, g+1)
+                                    // to prevent dropouts when a person sits near a gate boundary (straddling).
+                                    let prev_gate_energy = if target_gate > 0 { gate_energies[target_gate - 1] } else { 0 };
+                                    let curr_gate_energy = gate_energies[target_gate];
+                                    let next_gate_energy = if target_gate < 15 { gate_energies[target_gate + 1] } else { 0 };
+
+                                    let window_energy = prev_gate_energy.max(curr_gate_energy).max(next_gate_energy);
+                                    target_energy.store(window_energy, Ordering::Relaxed);
+
+                                    // 5m Room Cutoff: Gate 6 corresponds to ~4.5m - 5.25m.
+                                    // Gates > 6 (5.25m - 12m) are outside the room (e.g. through drywall or doors).
+                                    const MAX_ROOM_GATE: usize = 6;
+
+                                    // Distance and room gate cutoff filtering
+                                    let in_range = (RADAR_MAX_DISTANCE_CM == 0 || dist <= RADAR_MAX_DISTANCE_CM)
+                                        && (RADAR_MIN_DISTANCE_CM == 0 || dist >= RADAR_MIN_DISTANCE_CM)
+                                        && target_gate <= MAX_ROOM_GATE;
+
+                                    // Gate 0 has massive antenna crosstalk and chassis reflections, requiring higher energy.
+                                    // For room gates (1..=6), use the 3-gate window energy against the sensitivity threshold.
+                                    let has_sufficient_energy = if target_gate == 0 {
+                                        RADAR_GATE0_MIN_ENERGY == 0 || curr_gate_energy >= RADAR_GATE0_MIN_ENERGY
+                                    } else {
+                                        RADAR_MIN_ENERGY == 0 || window_energy >= RADAR_MIN_ENERGY
+                                    };
+
+                                    let raw_detected = target_state > 0 && in_range && has_sufficient_energy;
+
+                                    // Multi-frame debounce logic
+                                    if raw_detected {
+                                        consecutive_detects = consecutive_detects.saturating_add(1);
+                                        consecutive_clears = 0;
+                                        if consecutive_detects >= DETECT_DEBOUNCE_FRAMES {
+                                            is_detected.store(true, Ordering::Relaxed);
+                                        }
+                                    } else {
+                                        consecutive_clears = consecutive_clears.saturating_add(1);
+                                        consecutive_detects = 0;
+                                        if consecutive_clears >= CLEAR_DEBOUNCE_FRAMES {
+                                            is_detected.store(false, Ordering::Relaxed);
+                                        }
+                                    }
+
+                                    let active_detected = is_detected.load(Ordering::Relaxed);
 
                                     let should_log = last_state_log != Some(target_state)
                                         || last_periodic_log.elapsed() >= Duration::from_secs(1);
@@ -234,10 +310,14 @@ impl RadarService {
                                         match target_state {
                                             0 => info!("🎯 [LD2420 UART] Target: NONE (empty room)"),
                                             1..=3 => {
-                                                let filter_str = if !in_range {
+                                                let filter_str = if target_gate > MAX_ROOM_GATE {
+                                                    " [IGNORED: outside 5m room (Gate > 6)]"
+                                                } else if !in_range {
                                                     " [IGNORED: out of distance cutoff]"
                                                 } else if !has_sufficient_energy {
                                                     " [IGNORED: low energy / rear bleed]"
+                                                } else if !active_detected {
+                                                    " [DEBOUNCING: validating presence]"
                                                 } else {
                                                     " [DETECTED: in-front presence]"
                                                 };
@@ -247,8 +327,8 @@ impl RadarService {
                                                     _ => "MOVING+STILL",
                                                 };
                                                 info!(
-                                                    "🎯 [LD2420 UART] Target: {} | Dist: {} cm | Energy: {}{}",
-                                                    state_str, dist, energy, filter_str
+                                                    "🎯 [LD2420 UART] Target: {} | Dist: {} cm (Gate {}) | Window Energy: {} (Gate: {}, Max: {}){}",
+                                                    state_str, dist, target_gate, window_energy, curr_gate_energy, max_energy, filter_str
                                                 );
                                             }
                                             _ => info!(

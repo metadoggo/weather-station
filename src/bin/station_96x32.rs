@@ -232,6 +232,7 @@ fn main() -> anyhow::Result<()> {
     let mut second_counter: u32 = 0;
     let mut last_minute: i32 = -1;
     let mut last_brightness: Option<u8> = None;
+    let mut last_brightness_sync = std::time::Instant::now();
     let mut last_power: Option<bool> = None;
     let mut last_presence_active: Option<bool> = None;
     let mut last_presence_time: Option<std::time::Instant> = Some(std::time::Instant::now());
@@ -328,6 +329,7 @@ fn main() -> anyhow::Result<()> {
         if is_connected {
             let power_changed = last_power != Some(desired_power);
             let brightness_changed = desired_power && last_brightness != Some(target_brightness);
+            let periodic_brightness_sync = desired_power && last_brightness_sync.elapsed() >= Duration::from_secs(10);
             let needs_update = !was_connected || power_changed || brightness_changed;
 
             if needs_update {
@@ -338,6 +340,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     let _ = bridge.send_command(BleCommand::SetPower(true));
                     let _ = bridge.send_command(BleCommand::SetBrightness(target_brightness));
+                    last_brightness_sync = std::time::Instant::now();
                     last_frame_pixels.clear(); // Force immediate redraw on wake
                 } else {
                     if !is_presence_active {
@@ -350,6 +353,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 last_power = Some(desired_power);
                 last_brightness = Some(target_brightness);
+            } else if periodic_brightness_sync {
+                let _ = bridge.send_command(BleCommand::SetBrightness(target_brightness));
+                last_brightness_sync = std::time::Instant::now();
             }
         }
         was_connected = is_connected;

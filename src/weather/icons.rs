@@ -23,7 +23,11 @@ pub fn draw_weather_icon_animated(
 ) {
     let yellow = Rgb888::new(255, 220, 0);
     let amber = Rgb888::new(255, 140, 0);
-    let cloud_white = Rgb888::new(170, 235, 255);
+    let cloud_white = if is_night {
+        Rgb888::new(170, 235, 255)
+    } else {
+        Rgb888::new(255, 255, 255)
+    };
     let cloud_shadow = Rgb888::new(125, 175, 225);
     let cloud_dark = Rgb888::new(100, 150, 200);
     let rain_blue = Rgb888::new(40, 190, 255);
@@ -31,7 +35,11 @@ pub fn draw_weather_icon_animated(
     let cyan = Rgb888::new(40, 235, 255);
     let lightning = Rgb888::new(255, 245, 0);
     let mist = Rgb888::new(140, 190, 225);
-    let snow_white = Rgb888::new(170, 240, 255);
+    let snow_white = if is_night {
+        Rgb888::new(170, 240, 255)
+    } else {
+        Rgb888::new(255, 255, 255)
+    };
 
     // Night Moon & Stars palette (Lunar Silver & Slate Grey)
     let moon_pale = Rgb888::new(215, 235, 255); // Luminous silver-white crest
@@ -851,8 +859,16 @@ pub fn draw_weather_icon_medium_animated(
     let yellow = Rgb888::new(255, 220, 0);
     let yellow_bright = Rgb888::new(255, 255, 160);
     let amber = Rgb888::new(255, 140, 0);
-    let cloud_white = Rgb888::new(170, 235, 255);
-    let cloud_body = Rgb888::new(150, 205, 245);
+    let cloud_white = if is_night {
+        Rgb888::new(170, 235, 255)
+    } else {
+        Rgb888::new(255, 255, 255)
+    };
+    let cloud_body = if is_night {
+        Rgb888::new(150, 205, 245)
+    } else {
+        Rgb888::new(235, 245, 255)
+    };
     let cloud_shadow = Rgb888::new(125, 175, 225);
     let cloud_dark = Rgb888::new(100, 150, 200);
     let cloud_deep = Rgb888::new(80, 125, 175);
@@ -862,7 +878,11 @@ pub fn draw_weather_icon_medium_animated(
     let lightning = Rgb888::new(255, 245, 0);
     let mist = Rgb888::new(140, 190, 225);
     let mist_dim = Rgb888::new(100, 150, 195);
-    let snow_white = Rgb888::new(170, 240, 255);
+    let snow_white = if is_night {
+        Rgb888::new(170, 240, 255)
+    } else {
+        Rgb888::new(255, 255, 255)
+    };
 
     let moon_pale = Rgb888::new(215, 235, 255);
     let moon_gold = Rgb888::new(165, 190, 220);

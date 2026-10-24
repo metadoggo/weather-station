@@ -230,7 +230,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 info!("Found Notify Characteristic: {}. Subscribing...", UUID_NOTIFY_CHAR);
                 let stats_notify = stats.clone();
                 notify_char.on_notify(move |data| {
-                    debug!("Received BLE notification from iPixel: {:02x?}", data);
+                    info!("📥 Received BLE notification from iPixel: {:02x?}", data);
                     // Check for CMD_SET_CURRENT_TIME response (0x8001):
                     // Layout: [len_l, len_h, 0x01, 0x80, LED_TYPE, ...]
                     if data.len() >= 5 && data[2] == 0x01 && data[3] == 0x80 {
@@ -259,6 +259,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             stats.is_connected.store(true, Ordering::SeqCst);
 
             let mut diy_mode_active = false;
+            let mut current_brightness = 100u8;
             let mut pending_cmd: Option<BleCommand> = None;
 
             // Command and frame blast loop
@@ -306,26 +307,19 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         info!("⚡ BLE executing: SetPower({}) [packet: {:02x?}]", on, pkt);
                         diy_mode_active = false;
                         if on {
-                            // Give the iPixel controller 50ms to wake up before receiving commands
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                            // Give the iPixel controller 150ms to wake up before receiving commands
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(150);
                         } else {
-                            // 1. Give any in-flight PNG frame decode 100ms to completely finish in the iPixel MCU
+                            // Give any in-flight PNG frame decode 100ms to completely finish in the iPixel MCU
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
-                            // 2. Transmit power-off command, followed by an immediate 30ms confirmation packet
-                            // to guarantee reception without relying on a single lossy BLE packet
-                            let _ = write_char.write_value(&pkt, false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
                         }
                         pkt
                     }
                     BleCommand::SetBrightness(b) => {
-                        info!("🔆 BLE executing: SetBrightness({})", b);
+                        current_brightness = b;
+                        info!("🔆 BLE executing: SetBrightness({}%)", b);
                         esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
-                        let pkt = make_brightness_cmd(b);
-                        // Send confirmation write to guarantee delivery and avoid packet drop
-                        let _ = write_char.write_value(&pkt, false).await;
-                        esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
-                        pkt
+                        make_brightness_cmd(b)
                     }
                     BleCommand::SetDiyMode(m) => {
                         diy_mode_active = m;
@@ -340,10 +334,15 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                                 Ok(_) => {
                                     diy_mode_active = true;
                                     info!("DIY mode command sent");
+                                    // Ensure hardware brightness is applied inside DIY mode
+                                    esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                                    let b_pkt = make_brightness_cmd(current_brightness);
+                                    let _ = write_char.write_value(&b_pkt, false).await;
+                                    info!("🔆 Applied brightness ({}%) inside DIY mode", current_brightness);
                                 }
                                 Err(e) => warn!("DIY mode write failed: {:?}", e),
                             }
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                         }
 
                         // Try PNG path first (documented protocol), fall back to camera stream
