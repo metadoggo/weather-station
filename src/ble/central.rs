@@ -1,12 +1,12 @@
+use esp32_nimble::{utilities::BleUuid, uuid128, BLEDevice, BLEScan};
+use esp_idf_svc::hal::task::block_on;
+use log::*;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{Receiver, SyncSender},
     Arc, Mutex,
 };
 use std::time::Duration;
-use esp32_nimble::{uuid128, utilities::BleUuid, BLEDevice, BLEScan};
-use esp_idf_svc::hal::task::block_on;
-use log::*;
 
 use crate::config::*;
 use crate::ipixel::protocol::*;
@@ -18,7 +18,11 @@ const NOTIFY_CHAR_UUID: BleUuid = uuid128!("0000fa03-0000-1000-8000-00805f9b34fb
 #[derive(Debug, Clone)]
 pub enum BleCommand {
     RawPacket(Vec<u8>),
-    FrameRgb { rgb: Vec<u8>, width: usize, height: usize },
+    FrameRgb {
+        rgb: Vec<u8>,
+        width: usize,
+        height: usize,
+    },
     FramePng(Vec<u8>),
     SetPower(bool),
     SetBrightness(u8),
@@ -78,7 +82,10 @@ impl BleBridge {
         (Self { stats, sender: tx }, rx)
     }
 
-    pub fn send_command(&self, cmd: BleCommand) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
+    pub fn send_command(
+        &self,
+        cmd: BleCommand,
+    ) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
         match cmd {
             BleCommand::SetPower(_) | BleCommand::SetBrightness(_) => {
                 // Control commands must NEVER be dropped due to queue congestion!
@@ -118,7 +125,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
     let ble_device = BLEDevice::take();
 
     loop {
-        info!("Scanning for iPixel displays (prefix: '{}')...", BLE_TARGET_NAME_PREFIX);
+        info!(
+            "Scanning for iPixel displays (prefix: '{}')...",
+            BLE_TARGET_NAME_PREFIX
+        );
         stats.is_connected.store(false, Ordering::SeqCst);
 
         let target_device = block_on(async {
@@ -128,7 +138,9 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 .window(99)
                 .start(ble_device, 10000, |device, data| {
                     let addr_str = device.addr().to_string();
-                    if !BLE_TARGET_ADDR_OVERRIDE.is_empty() && addr_str.eq_ignore_ascii_case(BLE_TARGET_ADDR_OVERRIDE) {
+                    if !BLE_TARGET_ADDR_OVERRIDE.is_empty()
+                        && addr_str.eq_ignore_ascii_case(BLE_TARGET_ADDR_OVERRIDE)
+                    {
                         info!("Found target device by explicit MAC address: {}", addr_str);
                         return Some(*device);
                     }
@@ -137,7 +149,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         let name_bytes = &name[..];
                         if name_bytes.starts_with(BLE_TARGET_NAME_PREFIX.as_bytes()) {
                             let name_str = String::from_utf8_lossy(name_bytes);
-                            info!("Discovered matching iPixel device: '{}' ({})", name_str, addr_str);
+                            info!(
+                                "Discovered matching iPixel device: '{}' ({})",
+                                name_str, addr_str
+                            );
                             return Some(*device);
                         }
                     }
@@ -177,17 +192,21 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             }
         });
 
-        let connect_res = block_on(async {
-            client.connect(&addr).await
-        });
+        let connect_res = block_on(async { client.connect(&addr).await });
 
         if let Err(e) = connect_res {
-            error!("Failed to connect to {}: {:?}. Retrying in 2 seconds...", addr_str, e);
+            error!(
+                "Failed to connect to {}: {:?}. Retrying in 2 seconds...",
+                addr_str, e
+            );
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
 
-        info!("Connected to {} successfully! Discovering GATT services...", addr_str);
+        info!(
+            "Connected to {} successfully! Discovering GATT services...",
+            addr_str
+        );
 
         // Record target address (is_connected will be set to true once GATT discovery and worker loop are ready)
         *stats.target_addr.lock().unwrap() = addr_str.clone();
@@ -195,7 +214,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
         let run_res = block_on(async {
             let negotiated_mtu = client.desc().map(|d| d.mtu()).unwrap_or(23);
             let chunk_size = (negotiated_mtu.saturating_sub(3) as usize).clamp(20, 240);
-            info!("Negotiated BLE MTU: {} -> Using GATT chunk size: {} bytes", negotiated_mtu, chunk_size);
+            info!(
+                "Negotiated BLE MTU: {} -> Using GATT chunk size: {} bytes",
+                negotiated_mtu, chunk_size
+            );
 
             // Find write and notify characteristics across discovered services
             let mut write_char_opt = None;
@@ -220,17 +242,26 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             let write_char = match write_char_opt {
                 Some(c) => c,
                 None => {
-                    anyhow::bail!("Write characteristic {} not found on peripheral", UUID_WRITE_CHAR);
+                    anyhow::bail!(
+                        "Write characteristic {} not found on peripheral",
+                        UUID_WRITE_CHAR
+                    );
                 }
             };
 
-            info!("Found Write Characteristic: {} (properties: {:?})", UUID_WRITE_CHAR, write_char.properties());
+            info!(
+                "Found Write Characteristic: {} (properties: {:?})",
+                UUID_WRITE_CHAR,
+                write_char.properties()
+            );
 
             if let Some(notify_char) = notify_char_opt {
-                info!("Found Notify Characteristic: {}. Subscribing...", UUID_NOTIFY_CHAR);
+                info!(
+                    "Found Notify Characteristic: {}. Subscribing...",
+                    UUID_NOTIFY_CHAR
+                );
                 let stats_notify = stats.clone();
                 notify_char.on_notify(move |data| {
-                    info!("📥 Received BLE notification from iPixel: {:02x?}", data);
                     // Check for CMD_SET_CURRENT_TIME response (0x8001):
                     // Layout: [len_l, len_h, 0x01, 0x80, LED_TYPE, ...]
                     if data.len() >= 5 && data[2] == 0x01 && data[3] == 0x80 {
@@ -252,7 +283,9 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
             // Initialization sequence for iPixel display: query matrix resolution with CMD 0x8001
             info!("Querying iPixel matrix resolution...");
-            write_char.write_value(&make_query_time_cmd(12, 0, 0), false).await?;
+            write_char
+                .write_value(&make_query_time_cmd(12, 0, 0), false)
+                .await?;
             esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
 
             info!("Ready! Blasting loop active. Ingested frames will be streamed to matrix.");
@@ -330,7 +363,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         // Ensure DIY mode is enabled once (do NOT clear on every frame)
                         if !diy_mode_active {
                             info!("Enabling DIY mode before streaming frames...");
-                            match write_char.write_value(&make_diy_mode_cmd(true), false).await {
+                            match write_char
+                                .write_value(&make_diy_mode_cmd(true), false)
+                                .await
+                            {
                                 Ok(_) => {
                                     diy_mode_active = true;
                                     info!("DIY mode command sent");
@@ -338,7 +374,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                                     esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                                     let b_pkt = make_brightness_cmd(current_brightness);
                                     let _ = write_char.write_value(&b_pkt, false).await;
-                                    info!("🔆 Applied brightness ({}%) inside DIY mode", current_brightness);
+                                    info!(
+                                        "🔆 Applied brightness ({}%) inside DIY mode",
+                                        current_brightness
+                                    );
                                 }
                                 Err(e) => warn!("DIY mode write failed: {:?}", e),
                             }
@@ -359,7 +398,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 // Blast chunked GATT writes without response
                 let total_bytes = packet_to_blast.len();
                 let num_chunks = (total_bytes + chunk_size - 1) / chunk_size;
-                debug!("Blasting packet: {} bytes ({} chunks, chunk size {})", total_bytes, num_chunks, chunk_size);
+                debug!(
+                    "Blasting packet: {} bytes ({} chunks, chunk size {})",
+                    total_bytes, num_chunks, chunk_size
+                );
                 let mut chunk_count = 0u32;
 
                 for chunk in packet_to_blast.chunks(chunk_size) {
@@ -389,7 +431,9 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
                 stats.frames_sent.fetch_add(1, Ordering::Relaxed);
                 stats.chunks_sent.fetch_add(chunk_count, Ordering::Relaxed);
-                stats.bytes_sent_kb.fetch_add((total_bytes / 1024).max(1) as u32, Ordering::Relaxed);
+                stats
+                    .bytes_sent_kb
+                    .fetch_add((total_bytes / 1024).max(1) as u32, Ordering::Relaxed);
             }
 
             #[allow(unreachable_code)]
