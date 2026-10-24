@@ -11,14 +11,13 @@ pub enum DaylightPhase {
 
 impl DaylightPhase {
     pub fn target_brightness_pct(&self) -> u8 {
-        1
-        // match self {
-        //     DaylightPhase::Day => 100,
-        //     DaylightPhase::CivilTwilight => 70,
-        //     DaylightPhase::NauticalTwilight => 40,
-        //     DaylightPhase::AstronomicalTwilight => 15,
-        //     DaylightPhase::Night => 1,
-        // }
+        match self {
+            DaylightPhase::Day => 100,
+            DaylightPhase::CivilTwilight => 70,
+            DaylightPhase::NauticalTwilight => 40,
+            DaylightPhase::AstronomicalTwilight => 15,
+            DaylightPhase::Night => 1,
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -222,13 +221,13 @@ mod tests {
     #[test]
     fn test_daylight_phase_brightness() {
         assert_eq!(DaylightPhase::Day.target_brightness_pct(), 100);
-        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 80);
-        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 60);
+        assert_eq!(DaylightPhase::CivilTwilight.target_brightness_pct(), 70);
+        assert_eq!(DaylightPhase::NauticalTwilight.target_brightness_pct(), 40);
         assert_eq!(
             DaylightPhase::AstronomicalTwilight.target_brightness_pct(),
-            40
+            15
         );
-        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 17);
+        assert_eq!(DaylightPhase::Night.target_brightness_pct(), 1);
     }
 
     #[test]

@@ -23,22 +23,22 @@ pub fn draw_weather_icon_animated(
 ) {
     let yellow = Rgb888::new(255, 220, 0);
     let amber = Rgb888::new(255, 140, 0);
-    let cloud_white = Rgb888::new(235, 245, 255);
-    let cloud_shadow = Rgb888::new(120, 150, 180);
-    let cloud_dark = Rgb888::new(70, 90, 115);
-    let rain_blue = Rgb888::new(0, 160, 255);
-    let rain_dark = Rgb888::new(0, 100, 255);
-    let cyan = Rgb888::new(0, 220, 255);
+    let cloud_white = Rgb888::new(170, 235, 255);
+    let cloud_shadow = Rgb888::new(125, 175, 225);
+    let cloud_dark = Rgb888::new(100, 150, 200);
+    let rain_blue = Rgb888::new(40, 190, 255);
+    let rain_dark = Rgb888::new(30, 140, 255);
+    let cyan = Rgb888::new(40, 235, 255);
     let lightning = Rgb888::new(255, 245, 0);
-    let mist = Rgb888::new(150, 175, 195);
-    let snow_white = Rgb888::new(245, 250, 255);
+    let mist = Rgb888::new(140, 190, 225);
+    let snow_white = Rgb888::new(170, 240, 255);
 
-    // Night Moon & Stars palette
-    let moon_pale = Rgb888::new(255, 245, 170);
-    let moon_gold = Rgb888::new(255, 215, 60);
-    let moon_amber = Rgb888::new(230, 160, 20);
+    // Night Moon & Stars palette (Lunar Silver & Slate Grey)
+    let moon_pale = Rgb888::new(215, 235, 255); // Luminous silver-white crest
+    let moon_gold = Rgb888::new(165, 190, 220); // Silvery lunar mare
+    let moon_amber = Rgb888::new(110, 140, 175); // Shadowed crater rim
     let star_bright = Rgb888::new(210, 245, 255);
-    let star_dim = Rgb888::new(140, 190, 240);
+    let star_dim = Rgb888::new(120, 165, 215);
 
     match cond {
         WeatherCondition::Clear => {
@@ -465,10 +465,10 @@ pub fn draw_weather_icon_highres_animated(
     match cond {
         WeatherCondition::Clear => {
             if is_night {
-                // 32x32 Crescent Moon with twinkling stars
-                let moon_pale = Rgb888::new(255, 250, 195);
-                let moon_gold = Rgb888::new(255, 215, 60);
-                let moon_amber = Rgb888::new(225, 145, 20);
+                // 32x32 Crescent Moon with twinkling stars (Silver-Grey)
+                let moon_pale = Rgb888::new(215, 235, 255);
+                let moon_gold = Rgb888::new(165, 190, 220);
+                let moon_amber = Rgb888::new(110, 140, 175);
 
                 let mcx = 12i32;
                 let mcy = 16i32;
@@ -851,24 +851,24 @@ pub fn draw_weather_icon_medium_animated(
     let yellow = Rgb888::new(255, 220, 0);
     let yellow_bright = Rgb888::new(255, 255, 160);
     let amber = Rgb888::new(255, 140, 0);
-    let cloud_white = Rgb888::new(238, 248, 255);
-    let cloud_body = Rgb888::new(205, 225, 245);
-    let cloud_shadow = Rgb888::new(120, 150, 180);
-    let cloud_dark = Rgb888::new(70, 90, 115);
-    let cloud_deep = Rgb888::new(61, 74, 92);
-    let rain_blue = Rgb888::new(0, 160, 255);
-    let rain_deep = Rgb888::new(0, 100, 255);
-    let cyan = Rgb888::new(0, 225, 255);
+    let cloud_white = Rgb888::new(170, 235, 255);
+    let cloud_body = Rgb888::new(150, 205, 245);
+    let cloud_shadow = Rgb888::new(125, 175, 225);
+    let cloud_dark = Rgb888::new(100, 150, 200);
+    let cloud_deep = Rgb888::new(80, 125, 175);
+    let rain_blue = Rgb888::new(40, 190, 255);
+    let rain_deep = Rgb888::new(30, 140, 255);
+    let cyan = Rgb888::new(40, 235, 255);
     let lightning = Rgb888::new(255, 245, 0);
-    let mist = Rgb888::new(160, 190, 215);
-    let mist_dim = Rgb888::new(100, 130, 160);
-    let snow_white = Rgb888::new(250, 252, 255);
+    let mist = Rgb888::new(140, 190, 225);
+    let mist_dim = Rgb888::new(100, 150, 195);
+    let snow_white = Rgb888::new(170, 240, 255);
 
-    let moon_pale = Rgb888::new(255, 250, 195);
-    let moon_gold = Rgb888::new(255, 215, 60);
-    let moon_amber = Rgb888::new(225, 145, 20);
-    let star_bright = Rgb888::new(220, 248, 255);
-    let star_dim = Rgb888::new(110, 160, 210);
+    let moon_pale = Rgb888::new(215, 235, 255);
+    let moon_gold = Rgb888::new(165, 190, 220);
+    let moon_amber = Rgb888::new(110, 140, 175);
+    let star_bright = Rgb888::new(210, 245, 255);
+    let star_dim = Rgb888::new(120, 165, 215);
 
     match cond {
         WeatherCondition::Clear => {

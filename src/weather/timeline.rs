@@ -4,7 +4,7 @@ use crate::services::{HourlyForecast, WeatherData};
 
 #[derive(Debug, Clone)]
 pub struct ForecastSlot {
-    pub label: Rc<str>, // e.g. "NOW", "10pm", "7-9", "10-12"
+    pub label: Rc<str>, // e.g. "NOW", "10", "7-9", "10-12"
     pub hour: u8,
     pub is_tomorrow: bool,
     pub is_night: bool,
@@ -20,41 +20,36 @@ fn hour_24_to_12(hour: u8) -> u8 {
 
 pub fn format_hour_label(hour: u8) -> &'static str {
     match hour {
-        0 => "12am",
-        1 => "1am",
-        2 => "2am",
-        3 => "3am",
-        4 => "4am",
-        5 => "5am",
-        6 => "6am",
-        7 => "7am",
-        8 => "8am",
-        9 => "9am",
-        10 => "10am",
-        11 => "11am",
-        12 => "12pm",
-        13 => "1pm",
-        14 => "2pm",
-        15 => "3pm",
-        16 => "4pm",
-        17 => "5pm",
-        18 => "6pm",
-        19 => "7pm",
-        20 => "8pm",
-        21 => "9pm",
-        22 => "10pm",
-        23 => "11pm",
+        0 => "12",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "10",
+        11 => "11",
+        12 => "12",
+        13 => "1",
+        14 => "2",
+        15 => "3",
+        16 => "4",
+        17 => "5",
+        18 => "6",
+        19 => "7",
+        20 => "8",
+        21 => "9",
+        22 => "10",
+        23 => "11",
         _ => "--",
     }
 }
 
 fn format_hour_range_label(start_hour: u8, end_hour: u8) -> Rc<str> {
-    format!(
-        "{}-{}",
-        hour_24_to_12(start_hour),
-        hour_24_to_12(end_hour)
-    )
-    .into()
+    format!("{}-{}", hour_24_to_12(start_hour), hour_24_to_12(end_hour)).into()
 }
 
 fn is_night_hour(hour: u8, is_day: bool) -> bool {
@@ -267,9 +262,8 @@ pub fn select_8h_forecast_slots(
 
     // A slot touches the night if it starts on or after 11pm (23:00)
     // or ends at/before 6am (30:00 relative to today, i.e. 24 + 6)
-    let is_night_slot = |start: i32, end: i32| -> bool {
-        start >= 23 || start < 7 || (end >= 23 && end <= 30)
-    };
+    let is_night_slot =
+        |start: i32, end: i32| -> bool { start >= 23 || start < 7 || (end >= 23 && end <= 30) };
 
     if is_night_slot(h4_start_abs, h4_end_abs) {
         // If 4th slot hits night, jump to morning:
@@ -356,20 +350,21 @@ mod tests {
         let s1 = select_8h_forecast_slots(&weather, 17, 1);
         assert_eq!(s1.len(), 6);
         assert_eq!(&*s1[0].label, "NOW");
-        assert_eq!(&*s1[1].label, "6pm");
-        assert_eq!(&*s1[2].label, "7pm");
-        assert_eq!(&*s1[3].label, "8pm");
-        assert_eq!(&*s1[4].label, "9-11");
-        assert_eq!(&*s1[5].label, "7-9");
+        assert_eq!(&*s1[1].label, "6");
+        assert_eq!(&*s1[2].label, "7");
+        assert_eq!(&*s1[3].label, "8");
+        assert_eq!(&*s1[4].label, "7-9");
+        assert!(s1[4].is_tomorrow);
+        assert_eq!(&*s1[5].label, "10-12");
         assert!(s1[5].is_tomorrow);
 
         // 5:30pm (17:30) -> nearest 6pm -> starts at 7pm
         // Col 1 = 7pm, Col 2 = 8pm, Col 3 = 9pm
         // Col 4 would end at midnight (night) -> Col 4 becomes 7-9am, Col 5 becomes 10-12pm
         let s2 = select_8h_forecast_slots(&weather, 17, 30);
-        assert_eq!(&*s2[1].label, "7pm");
-        assert_eq!(&*s2[2].label, "8pm");
-        assert_eq!(&*s2[3].label, "9pm");
+        assert_eq!(&*s2[1].label, "7");
+        assert_eq!(&*s2[2].label, "8");
+        assert_eq!(&*s2[3].label, "9");
         assert_eq!(&*s2[4].label, "7-9");
         assert!(s2[4].is_tomorrow);
         assert_eq!(&*s2[5].label, "10-12");
@@ -378,9 +373,9 @@ mod tests {
         // 6:30pm (18:30) -> nearest 7pm -> starts at 8pm
         // Col 1 = 8pm, Col 2 = 9pm, Col 3 = 10pm, Col 4 = 7-9am, Col 5 = 10-12pm
         let s3 = select_8h_forecast_slots(&weather, 18, 30);
-        assert_eq!(&*s3[1].label, "8pm");
-        assert_eq!(&*s3[2].label, "9pm");
-        assert_eq!(&*s3[3].label, "10pm");
+        assert_eq!(&*s3[1].label, "8");
+        assert_eq!(&*s3[2].label, "9");
+        assert_eq!(&*s3[3].label, "10");
         assert_eq!(&*s3[4].label, "7-9");
         assert!(s3[4].is_tomorrow);
         assert_eq!(&*s3[5].label, "10-12");
@@ -389,9 +384,9 @@ mod tests {
         // 11:15pm (23:15) -> nearest 11pm -> starts at 12am tomorrow
         // Col 1 = 12am, Col 2 = 1am, Col 3 = 2am, Col 4 = 7-9am, Col 5 = 10-12pm
         let s4 = select_8h_forecast_slots(&weather, 23, 15);
-        assert_eq!(&*s4[1].label, "12am");
-        assert_eq!(&*s4[2].label, "1am");
-        assert_eq!(&*s4[3].label, "2am");
+        assert_eq!(&*s4[1].label, "12");
+        assert_eq!(&*s4[2].label, "1");
+        assert_eq!(&*s4[3].label, "2");
         assert_eq!(&*s4[4].label, "7-9");
         assert!(s4[4].is_tomorrow);
         assert_eq!(&*s4[5].label, "10-12");
@@ -400,9 +395,9 @@ mod tests {
         // 10:00am -> nearest 10am -> starts at 11am
         // Col 1 = 11am, Col 2 = 12pm, Col 3 = 1pm, Col 4 = 2-4pm, Col 5 = 5-7pm
         let s5 = select_8h_forecast_slots(&weather, 10, 0);
-        assert_eq!(&*s5[1].label, "11am");
-        assert_eq!(&*s5[2].label, "12pm");
-        assert_eq!(&*s5[3].label, "1pm");
+        assert_eq!(&*s5[1].label, "11");
+        assert_eq!(&*s5[2].label, "12");
+        assert_eq!(&*s5[3].label, "1");
         assert_eq!(&*s5[4].label, "2-4");
         assert_eq!(&*s5[5].label, "5-7");
         assert!(!s5[5].is_tomorrow);

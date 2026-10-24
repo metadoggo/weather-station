@@ -43,7 +43,7 @@ impl MatrixBuffer {
         };
         for p in self.pixels.iter_mut() {
             if *p > 0 {
-                *p = (((*p as u32 * factor) / 100) as u8).max(3);
+                *p = ((*p as u32 * factor) / 100) as u8;
             }
         }
     }
