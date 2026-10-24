@@ -305,7 +305,10 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         let pkt = make_power_cmd(on);
                         info!("⚡ BLE executing: SetPower({}) [packet: {:02x?}]", on, pkt);
                         diy_mode_active = false;
-                        if !on {
+                        if on {
+                            // Give the iPixel controller 50ms to wake up before receiving commands
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                        } else {
                             // 1. Give any in-flight PNG frame decode 100ms to completely finish in the iPixel MCU
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
                             // 2. Transmit power-off command, followed by an immediate 30ms confirmation packet
@@ -317,7 +320,12 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                     }
                     BleCommand::SetBrightness(b) => {
                         info!("🔆 BLE executing: SetBrightness({})", b);
-                        make_brightness_cmd(b)
+                        esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                        let pkt = make_brightness_cmd(b);
+                        // Send confirmation write to guarantee delivery and avoid packet drop
+                        let _ = write_char.write_value(&pkt, false).await;
+                        esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                        pkt
                     }
                     BleCommand::SetDiyMode(m) => {
                         diy_mode_active = m;

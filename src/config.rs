@@ -59,7 +59,7 @@ pub const RADAR_UART_BAUD: u32 = 115_200;
 
 /// Maximum detection distance in centimeters (0 to disable cutoff).
 /// Configured to 800cm (8.0 meters) to match the full presence distance range.
-pub const RADAR_MAX_DISTANCE_CM: u16 = 800;
+pub const RADAR_MAX_DISTANCE_CM: u16 = 500;
 
 /// Minimum detection distance in centimeters (0 to disable cutoff).
 pub const RADAR_MIN_DISTANCE_CM: u16 = 10;
@@ -69,7 +69,7 @@ pub const RADAR_MIN_ENERGY: u16 = 18_000;
 
 /// Onboard WS2812 RGB LED max brightness percentage (1..100%).
 /// 25% provides vibrant color without blinding eye strain.
-pub const ONBOARD_RGB_BRIGHTNESS_PCT: u8 = 25;
+pub const ONBOARD_RGB_BRIGHTNESS_PCT: u8 = 15;
 
 // =============================================================================
 // TARGET-SPECIFIC HARDWARE DEFINITIONS

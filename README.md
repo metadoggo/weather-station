@@ -34,22 +34,28 @@ A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)**
 
 ---
 
-## Flashing to ESP32-C6
+## Flashing to ESP32-C6 or ESP32-C6 Supermini
 
-Connect your ESP32-C6 development board via USB:
-
-```bash
-cd /Users/huy/Workspace/Radiant/school-weather-station
-
-# Flash release build and open serial monitor
-./flash.sh
-```
-
-Or using `cargo +esp run --release`:
+Connect your ESP32-C6 or ESP32-C6 Supermini development board via USB:
 
 ```bash
-cargo +esp run --release
+# Auto-detects connected board (or defaults to Supermini 4MB) & monitors
+just flash
+
+# Or explicitly specify the target board:
+just flash supermini       # ESP32-C6 Supermini (4MB Flash)
+just flash c6              # ESP32-C6 DevKit (16MB Flash)
+
+# Optional port argument:
+just flash supermini /dev/cu.usbmodem1101
+just flash /dev/cu.usbmodem1101
 ```
+
+### Runtime iPixel Dimension Detection & Adaptive Styling
+
+Once booted, the firmware connects to the iPixel matrix via BLE Central and queries the display matrix resolution (CMD `0x8001`):
+- **96×32 Matrix**: Automatically activates 2-panel rotation with real-time clock, animated weather icons, and hourly forecast charts.
+- **64×20 Matrix**: Automatically activates 4-screen rotation with compact current info, 2-slot timeline (NOW vs NEXT), tomorrow's school day summary, and weather summary.
 
 ---
 

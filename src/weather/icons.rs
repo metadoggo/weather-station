@@ -1,6 +1,6 @@
-use embedded_graphics::pixelcolor::Rgb888;
 use super::buffer::MatrixBuffer;
 use crate::services::WeatherCondition;
+use embedded_graphics::pixelcolor::Rgb888;
 
 #[inline]
 pub fn draw_weather_icon(
@@ -60,7 +60,11 @@ pub fn draw_weather_icon_animated(
                 buf.set_pixel(
                     start_x + 6,
                     start_y + 2,
-                    if star_anim == 0 { star_bright } else { star_dim },
+                    if star_anim == 0 {
+                        star_bright
+                    } else {
+                        star_dim
+                    },
                 );
                 buf.set_pixel(start_x + 7, start_y + 2, star_dim);
 
@@ -79,7 +83,11 @@ pub fn draw_weather_icon_animated(
                 buf.set_pixel(
                     start_x + 5,
                     start_y + 5,
-                    if star_anim == 1 { star_bright } else { star_dim },
+                    if star_anim == 1 {
+                        star_bright
+                    } else {
+                        star_dim
+                    },
                 );
 
                 buf.set_pixel(start_x + 2, start_y + 6, moon_amber);
@@ -324,7 +332,13 @@ pub fn draw_weather_icon_animated(
 
 /// 5x5 rotational wind direction arrow.
 /// Points in the direction the wind is blowing towards (standard meteorological compass).
-pub fn draw_wind_arrow(buf: &mut MatrixBuffer, start_x: i32, start_y: i32, deg: f32, color: Rgb888) {
+pub fn draw_wind_arrow(
+    buf: &mut MatrixBuffer,
+    start_x: i32,
+    start_y: i32,
+    deg: f32,
+    color: Rgb888,
+) {
     // Normalize degrees to 0..360
     let d = ((deg % 360.0) + 360.0) % 360.0;
     // 8 sectors of 45 degrees:
@@ -361,11 +375,34 @@ pub fn draw_wind_arrow(buf: &mut MatrixBuffer, start_x: i32, start_y: i32, deg: 
 }
 
 /// Helper: Draws a 3D volumetric cloud on a 32x32 canvas
-fn draw_highres_cloud(buf: &mut MatrixBuffer, bx: i32, by: i32, base_x: i32, base_y: i32, is_dark: bool) {
-    let highlight = if is_dark { Rgb888::new(140, 160, 185) } else { Rgb888::new(250, 252, 255) };
-    let body = if is_dark { Rgb888::new(85, 105, 130) } else { Rgb888::new(210, 230, 248) };
-    let shadow = if is_dark { Rgb888::new(50, 65, 85) } else { Rgb888::new(135, 160, 190) };
-    let deep_shadow = if is_dark { Rgb888::new(35, 45, 60) } else { Rgb888::new(80, 105, 135) };
+fn draw_highres_cloud(
+    buf: &mut MatrixBuffer,
+    bx: i32,
+    by: i32,
+    base_x: i32,
+    base_y: i32,
+    is_dark: bool,
+) {
+    let highlight = if is_dark {
+        Rgb888::new(140, 160, 185)
+    } else {
+        Rgb888::new(250, 252, 255)
+    };
+    let body = if is_dark {
+        Rgb888::new(85, 105, 130)
+    } else {
+        Rgb888::new(210, 230, 248)
+    };
+    let shadow = if is_dark {
+        Rgb888::new(50, 65, 85)
+    } else {
+        Rgb888::new(135, 160, 190)
+    };
+    let deep_shadow = if is_dark {
+        Rgb888::new(35, 45, 60)
+    } else {
+        Rgb888::new(80, 105, 135)
+    };
 
     let puffs = [
         (base_x + 6, base_y + 8, 5i32),
@@ -378,7 +415,8 @@ fn draw_highres_cloud(buf: &mut MatrixBuffer, bx: i32, by: i32, base_x: i32, bas
             let px = base_x + dx;
             let py = base_y + dy;
 
-            let in_base = py >= base_y + 5 && py <= base_y + 11 && px >= base_x + 2 && px <= base_x + 24;
+            let in_base =
+                py >= base_y + 5 && py <= base_y + 11 && px >= base_x + 2 && px <= base_x + 24;
             let in_puff = puffs.iter().any(|&(cx, cy, r)| {
                 let ddx = px - cx;
                 let ddy = py - cy;
@@ -611,7 +649,12 @@ pub fn draw_weather_icon_highres_animated(
             for (k, &x_off) in cols.iter().enumerate() {
                 let off = (k as i32 * 2) % 3;
                 let drop_y = 17 + ((step + off) % 4) * 3;
-                buf.draw_vline(start_x + x_off, start_y + drop_y, start_y + drop_y + 2, rain_blue);
+                buf.draw_vline(
+                    start_x + x_off,
+                    start_y + drop_y,
+                    start_y + drop_y + 2,
+                    rain_blue,
+                );
             }
         }
 
@@ -624,8 +667,18 @@ pub fn draw_weather_icon_highres_animated(
             for (k, &x_off) in cols.iter().enumerate() {
                 let off = (k as i32 * 2) % 3;
                 let drop_y = 16 + ((step + off) % 4) * 3;
-                buf.draw_vline(start_x + x_off, start_y + drop_y, start_y + drop_y + 3, rain_dark);
-                buf.draw_vline(start_x + x_off + 1, start_y + drop_y + 1, start_y + drop_y + 3, rain_cyan);
+                buf.draw_vline(
+                    start_x + x_off,
+                    start_y + drop_y,
+                    start_y + drop_y + 3,
+                    rain_dark,
+                );
+                buf.draw_vline(
+                    start_x + x_off + 1,
+                    start_y + drop_y + 1,
+                    start_y + drop_y + 3,
+                    rain_cyan,
+                );
             }
             // Splash droplets at the ground (y: 31)
             let splash = (tick % 2) as i32;
@@ -643,7 +696,12 @@ pub fn draw_weather_icon_highres_animated(
             let cols = [4, 8, 22, 26];
             for (k, &x_off) in cols.iter().enumerate() {
                 let drop_y = 17 + ((step + k as i32) % 3) * 4;
-                buf.draw_vline(start_x + x_off, start_y + drop_y, start_y + drop_y + 3, Rgb888::new(0, 140, 255));
+                buf.draw_vline(
+                    start_x + x_off,
+                    start_y + drop_y,
+                    start_y + drop_y + 3,
+                    Rgb888::new(0, 140, 255),
+                );
             }
 
             // Animated lightning strike spanning full height down to y: 31
@@ -653,13 +711,26 @@ pub fn draw_weather_icon_highres_animated(
                 let l_glow = Rgb888::new(255, 240, 0);
 
                 let bolt_pts = [
-                    (16, 12), (14, 15), (17, 18), (13, 22), (16, 24), (11, 28), (13, 29), (12, 31)
+                    (16, 12),
+                    (14, 15),
+                    (17, 18),
+                    (13, 22),
+                    (16, 24),
+                    (11, 28),
+                    (13, 29),
+                    (12, 31),
                 ];
 
                 for i in 0..bolt_pts.len() - 1 {
                     let (x0, y0) = bolt_pts[i];
                     let (x1, y1) = bolt_pts[i + 1];
-                    buf.draw_line(start_x + x0, start_y + y0, start_x + x1, start_y + y1, l_core);
+                    buf.draw_line(
+                        start_x + x0,
+                        start_y + y0,
+                        start_x + x1,
+                        start_y + y1,
+                        l_core,
+                    );
                     buf.set_pixel(start_x + x0 + 1, start_y + y0, l_glow);
                     buf.set_pixel(start_x + x1 - 1, start_y + y1, l_glow);
                 }
@@ -714,12 +785,7 @@ pub fn draw_weather_icon_highres_animated(
 /// Compact 7x6 icon representing the next upcoming solar event:
 /// - Sunrise: golden/amber half sun rising with an upward indicator
 /// - Sunset: vivid coral/orange half sun sinking with a downward indicator
-pub fn draw_sun_event_icon(
-    buf: &mut MatrixBuffer,
-    start_x: i32,
-    start_y: i32,
-    is_sunrise: bool,
-) {
+pub fn draw_sun_event_icon(buf: &mut MatrixBuffer, start_x: i32, start_y: i32, is_sunrise: bool) {
     let horizon = Rgb888::new(85, 115, 150);
 
     if is_sunrise {
@@ -789,7 +855,7 @@ pub fn draw_weather_icon_medium_animated(
     let cloud_body = Rgb888::new(205, 225, 245);
     let cloud_shadow = Rgb888::new(120, 150, 180);
     let cloud_dark = Rgb888::new(70, 90, 115);
-    let cloud_deep = Rgb888::new(45, 60, 80);
+    let cloud_deep = Rgb888::new(61, 74, 92);
     let rain_blue = Rgb888::new(0, 160, 255);
     let rain_deep = Rgb888::new(0, 100, 255);
     let cyan = Rgb888::new(0, 225, 255);
@@ -834,7 +900,11 @@ pub fn draw_weather_icon_medium_animated(
                 }
 
                 // 3 Sparkling Stars
-                let s1_main = if star_anim == 0 { star_bright } else { star_dim };
+                let s1_main = if star_anim == 0 {
+                    star_bright
+                } else {
+                    star_dim
+                };
                 buf.set_pixel(start_x + 15, start_y + 4, s1_main);
                 if star_anim == 0 {
                     buf.set_pixel(start_x + 14, start_y + 4, star_dim);
@@ -843,7 +913,11 @@ pub fn draw_weather_icon_medium_animated(
                     buf.set_pixel(start_x + 15, start_y + 5, star_dim);
                 }
 
-                let s2_main = if star_anim == 1 { star_bright } else { star_dim };
+                let s2_main = if star_anim == 1 {
+                    star_bright
+                } else {
+                    star_dim
+                };
                 buf.set_pixel(start_x + 17, start_y + 12, s2_main);
                 if star_anim == 1 {
                     buf.set_pixel(start_x + 16, start_y + 12, star_dim);
@@ -853,7 +927,11 @@ pub fn draw_weather_icon_medium_animated(
                 buf.set_pixel(
                     start_x + 14,
                     start_y + 17,
-                    if star_anim == 0 { star_dim } else { star_bright },
+                    if star_anim == 0 {
+                        star_dim
+                    } else {
+                        star_bright
+                    },
                 );
             } else {
                 // 20x20 Sun Disk (diameter 10) with animated pulsing rays
@@ -946,7 +1024,11 @@ pub fn draw_weather_icon_medium_animated(
             }
 
             // 3D Volumetric Cloud covering bottom-right
-            let puffs = [(7i32, 13i32, 4i32), (12i32, 11i32, 5i32), (15i32, 14i32, 4i32)];
+            let puffs = [
+                (7i32, 13i32, 4i32),
+                (12i32, 11i32, 5i32),
+                (15i32, 14i32, 4i32),
+            ];
             for dy in 6..=18 {
                 for dx in 3..=19 {
                     let mut in_cloud = false;
@@ -977,7 +1059,11 @@ pub fn draw_weather_icon_medium_animated(
 
         WeatherCondition::Overcast => {
             // Heavy 20x20 dark cloud
-            let puffs = [(6i32, 10i32, 5i32), (11i32, 8i32, 6i32), (15i32, 11i32, 5i32)];
+            let puffs = [
+                (6i32, 10i32, 5i32),
+                (11i32, 8i32, 6i32),
+                (15i32, 11i32, 5i32),
+            ];
             for dy in 3..=17 {
                 for dx in 1..=19 {
                     let mut in_cloud = false;
@@ -1028,7 +1114,11 @@ pub fn draw_weather_icon_medium_animated(
                     for &(px, py, pr) in &puffs {
                         let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
                         if dist_sq <= pr * pr {
-                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            let col = if dy <= py - 1 {
+                                cloud_white
+                            } else {
+                                cloud_shadow
+                            };
                             buf.set_pixel(start_x + dx, start_y + dy, col);
                             break;
                         }
@@ -1058,7 +1148,11 @@ pub fn draw_weather_icon_medium_animated(
                     for &(px, py, pr) in &puffs {
                         let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
                         if dist_sq <= pr * pr {
-                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            let col = if dy <= py - 1 {
+                                cloud_white
+                            } else {
+                                cloud_shadow
+                            };
                             buf.set_pixel(start_x + dx, start_y + dy, col);
                             break;
                         }
@@ -1089,7 +1183,11 @@ pub fn draw_weather_icon_medium_animated(
                     for &(px, py, pr) in &puffs {
                         let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
                         if dist_sq <= pr * pr {
-                            let col = if dy <= py - 1 { cloud_shadow } else { cloud_dark };
+                            let col = if dy <= py - 1 {
+                                cloud_shadow
+                            } else {
+                                cloud_dark
+                            };
                             buf.set_pixel(start_x + dx, start_y + dy, col);
                             break;
                         }
@@ -1122,7 +1220,11 @@ pub fn draw_weather_icon_medium_animated(
                     for &(px, py, pr) in &puffs {
                         let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
                         if dist_sq <= pr * pr {
-                            let col = if dy <= py - 1 { cloud_shadow } else { cloud_dark };
+                            let col = if dy <= py - 1 {
+                                cloud_shadow
+                            } else {
+                                cloud_dark
+                            };
                             buf.set_pixel(start_x + dx, start_y + dy, col);
                             break;
                         }
@@ -1132,10 +1234,20 @@ pub fn draw_weather_icon_medium_animated(
             // Flashing lightning bolt (rows 9..19)
             if (tick % 2) == 0 {
                 let bolt = [
-                    (11, 9), (10, 10), (9, 11), (8, 12),
-                    (9, 12), (10, 12), (11, 12), // crossbar
-                    (9, 13), (8, 14), (7, 15), (8, 15),
-                    (7, 16), (6, 17), (5, 18),
+                    (11, 9),
+                    (10, 10),
+                    (9, 11),
+                    (8, 12),
+                    (9, 12),
+                    (10, 12),
+                    (11, 12), // crossbar
+                    (9, 13),
+                    (8, 14),
+                    (7, 15),
+                    (8, 15),
+                    (7, 16),
+                    (6, 17),
+                    (5, 18),
                 ];
                 for &(bx, by) in &bolt {
                     buf.set_pixel(start_x + bx, start_y + by, lightning);
@@ -1152,7 +1264,11 @@ pub fn draw_weather_icon_medium_animated(
                     for &(px, py, pr) in &puffs {
                         let dist_sq = (dx - px) * (dx - px) + (dy - py) * (dy - py);
                         if dist_sq <= pr * pr {
-                            let col = if dy <= py - 1 { cloud_white } else { cloud_shadow };
+                            let col = if dy <= py - 1 {
+                                cloud_white
+                            } else {
+                                cloud_shadow
+                            };
                             buf.set_pixel(start_x + dx, start_y + dy, col);
                             break;
                         }
@@ -1179,6 +1295,3 @@ pub fn draw_weather_icon_medium_animated(
         }
     }
 }
-
-
-

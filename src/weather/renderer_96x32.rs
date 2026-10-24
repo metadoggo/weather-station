@@ -122,8 +122,6 @@ fn render_current_info_panel(
     draw_text(buf, &wind_str, wind_start_x + 5 + 3, 24, wind_color);
 }
 
-
-
 /// Renders Panel 1: Dedicated Unified Charts Panel (96x32)
 /// Displays the 8-hour forecast with:
 /// - 5 columns across the 96x32 display
@@ -155,19 +153,24 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
     // - Height communicates precipitation amount (mm)
     // - Width communicates precipitation probability (0% = hidden, 10% = 2px, 100% = 19px)
     // =========================================================================
-    let bar_color = Rgb888::new(25, 56, 107);
-    let snow_bar_color = Rgb888::new(40, 75, 125);
+    let bar_color = Rgb888::new(32, 72, 138);
+    let snow_bar_color = Rgb888::new(45, 80, 135);
 
     for i in 0..5 {
         if let Some(slot) = chart_slots.get(i) {
             let x_center = col_centers[i];
-            let prob = slot.forecast.precip_prob.min(100);
+            let precip_mm = slot.forecast.precip_mm;
+            let mut prob = slot.forecast.precip_prob.min(100);
 
-            if prob > 0 {
-                let bar_w = ((prob as i32 * 19 + 50) / 100).clamp(1, 19);
-                let bar_x = x_center - 9;
+            // If precip_mm indicates rain/snow but probability was unreported/0, infer fallback prob
+            if prob == 0 && precip_mm > 0.0 {
+                prob = if precip_mm >= 1.0 { 80 } else { 50 };
+            }
 
-                let precip_mm = slot.forecast.precip_mm;
+            if prob > 0 || precip_mm > 0.0 {
+                let bar_w = ((prob as i32 * 19 + 50) / 100).clamp(2, 19);
+                let bar_x = (x_center - (bar_w / 2)).max(0);
+
                 let bar_height = if precip_mm >= 2.0 {
                     20
                 } else if precip_mm >= 0.8 {
@@ -177,7 +180,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
                 } else if precip_mm >= 0.05 {
                     6
                 } else {
-                    3
+                    4
                 };
 
                 let bar_y = 32 - bar_height;
@@ -200,7 +203,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
         if let Some(slot) = chart_slots.get(i) {
             // 1. Weather Condition Icon (Row 7..14, 8x8)
             let icon_x = x_center - 4;
-            let icon_y = 7;
+            let icon_y = 6;
             draw_weather_icon_animated(
                 buf,
                 icon_x,
@@ -210,18 +213,18 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
                 tick,
             );
 
-            // 2. Temperature (Row 16..20): e.g. "17°"
+            // 2. Temperature in larger 9px Arial font (Row 15..23): e.g. "17°"
             let t_color = temp_color(slot.forecast.temp_c);
             let temp_str = format!("{}°", slot.forecast.temp_c.round() as i32);
-            draw_text_centered(buf, &temp_str, x_center, 16, t_color);
+            draw_text_centered_2x(buf, &temp_str, x_center, 16, t_color);
 
-            // 3. Wind Speed and Direction Chart (Row 23..27):
+            // 3. Wind Speed and Direction Chart (Row 25..29):
             let wind_color = Rgb888::new(160, 205, 235);
             let speed_str = format!("{}", slot.forecast.wind_speed_mph.round() as i32);
             let speed_w = text_width(&speed_str);
             let total_wind_w = 5 + 1 + speed_w;
             let arrow_x = x_center - (total_wind_w / 2);
-            let arrow_y = 23;
+            let arrow_y = 26;
 
             draw_wind_arrow(
                 buf,
@@ -232,7 +235,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
             );
             draw_text(buf, &speed_str, arrow_x + 6, arrow_y, wind_color);
         } else {
-            draw_text_centered(buf, "...", x_center, 16, Rgb888::new(50, 75, 100));
+            draw_text_centered_2x(buf, "--", x_center, 15, Rgb888::new(50, 75, 100));
         }
     }
 }
@@ -252,7 +255,7 @@ pub fn render_frame_96x32(
     let now_slot = slots.first();
 
     // If slots contains slot 0 = "NOW", the forecast slots start at index 1
-    let chart_slots = if slots.len() > 1 && slots[0].label == "NOW" {
+    let chart_slots = if slots.len() > 1 && &*slots[0].label == "NOW" {
         &slots[1..]
     } else {
         slots

@@ -150,7 +150,7 @@ impl RadarService {
                             if last_state_log != Some(0) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
                                 last_state_log = Some(0);
                                 last_periodic_log = Instant::now();
-                                info!("🎯 [LD2420 ASCII] Target: NONE (OFF)");
+                                // info!("🎯 [LD2420 ASCII] Target: NONE (OFF)");
                             }
                         } else if text.contains("ON") {
                             is_detected.store(true, Ordering::Relaxed);
@@ -158,7 +158,7 @@ impl RadarService {
                             if last_state_log != Some(1) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
                                 last_state_log = Some(1);
                                 last_periodic_log = Instant::now();
-                                info!("🎯 [LD2420 ASCII] Target: DETECTED (ON)");
+                                // info!("🎯 [LD2420 ASCII] Target: DETECTED (ON)");
                             }
                         }
                     }

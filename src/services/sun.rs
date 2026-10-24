@@ -11,13 +11,14 @@ pub enum DaylightPhase {
 
 impl DaylightPhase {
     pub fn target_brightness_pct(&self) -> u8 {
-        match self {
-            DaylightPhase::Day => 100,
-            DaylightPhase::CivilTwilight => 80,
-            DaylightPhase::NauticalTwilight => 60,
-            DaylightPhase::AstronomicalTwilight => 40,
-            DaylightPhase::Night => 17,
-        }
+        1
+        // match self {
+        //     DaylightPhase::Day => 100,
+        //     DaylightPhase::CivilTwilight => 70,
+        //     DaylightPhase::NauticalTwilight => 40,
+        //     DaylightPhase::AstronomicalTwilight => 15,
+        //     DaylightPhase::Night => 1,
+        // }
     }
 
     pub fn name(&self) -> &'static str {
@@ -257,7 +258,8 @@ mod tests {
 
         // 2026-10-20 05:00 BST -> before sunrise -> next is sunrise
         let pre_dawn = 1792468800;
-        let (is_sunrise_early, _) = get_next_sun_event(london_lat, london_lon, pre_dawn, utc_offset);
+        let (is_sunrise_early, _) =
+            get_next_sun_event(london_lat, london_lon, pre_dawn, utc_offset);
         assert!(is_sunrise_early);
 
         // 2026-10-20 12:00 BST -> midday -> next is sunset
