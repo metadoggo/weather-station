@@ -127,6 +127,11 @@ impl RadarService {
                 const DETECT_DEBOUNCE_FRAMES: u8 = 3; // ~300ms of continuous detection to assert presence
                 const CLEAR_DEBOUNCE_FRAMES: u8 = 4;  // ~400ms of continuous absence to clear presence
 
+                // 500ms rolling average window (5 frames @ 10Hz) to smooth multipath / breathing dips
+                let mut energy_history = [0u16; 5];
+                let mut energy_idx = 0usize;
+                let mut energy_count = 0usize;
+
                 loop {
                     let mut temp = [0u8; 128];
                     match uart.read(&mut temp, 50) {
@@ -263,7 +268,20 @@ impl RadarService {
                                     let next_gate_energy = if target_gate < 15 { gate_energies[target_gate + 1] } else { 0 };
 
                                     let window_energy = prev_gate_energy.max(curr_gate_energy).max(next_gate_energy);
-                                    target_energy.store(window_energy, Ordering::Relaxed);
+
+                                    // Update 500ms rolling average window (5 frames @ 10Hz)
+                                    energy_history[energy_idx] = window_energy;
+                                    energy_idx = (energy_idx + 1) % 5;
+                                    if energy_count < 5 {
+                                        energy_count += 1;
+                                    }
+                                    let avg_energy: u16 = (energy_history[..energy_count]
+                                        .iter()
+                                        .map(|&e| e as u32)
+                                        .sum::<u32>()
+                                        / (energy_count as u32)) as u16;
+
+                                    target_energy.store(avg_energy, Ordering::Relaxed);
 
                                     // 5m Room Cutoff: Gate 6 corresponds to ~4.5m - 5.25m.
                                     // Gates > 6 (5.25m - 12m) are outside the room (e.g. through drywall or doors).
@@ -275,11 +293,11 @@ impl RadarService {
                                         && target_gate <= MAX_ROOM_GATE;
 
                                     // Gate 0 has massive antenna crosstalk and chassis reflections, requiring higher energy.
-                                    // For room gates (1..=6), use the 3-gate window energy against the sensitivity threshold.
+                                    // For room gates (1..=6), use the 500ms rolling average energy against the sensitivity threshold.
                                     let has_sufficient_energy = if target_gate == 0 {
                                         RADAR_GATE0_MIN_ENERGY == 0 || curr_gate_energy >= RADAR_GATE0_MIN_ENERGY
                                     } else {
-                                        RADAR_MIN_ENERGY == 0 || window_energy >= RADAR_MIN_ENERGY
+                                        RADAR_MIN_ENERGY == 0 || avg_energy >= RADAR_MIN_ENERGY
                                     };
 
                                     let raw_detected = target_state > 0 && in_range && has_sufficient_energy;
@@ -327,8 +345,8 @@ impl RadarService {
                                                     _ => "MOVING+STILL",
                                                 };
                                                 info!(
-                                                    "🎯 [LD2420 UART] Target: {} | Dist: {} cm (Gate {}) | Window Energy: {} (Gate: {}, Max: {}){}",
-                                                    state_str, dist, target_gate, window_energy, curr_gate_energy, max_energy, filter_str
+                                                    "🎯 [LD2420 UART] Target: {} | Dist: {} cm (Gate {}) | Window Energy: {} (500ms Avg: {}, Gate: {}, Max: {}){}",
+                                                    state_str, dist, target_gate, window_energy, avg_energy, curr_gate_energy, max_energy, filter_str
                                                 );
                                             }
                                             _ => info!(
