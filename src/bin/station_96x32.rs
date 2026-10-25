@@ -351,7 +351,14 @@ fn main() -> anyhow::Result<()> {
                     } else {
                         info!("🌙 Night phase (0%). Powering display OFF.");
                     }
-                    last_frame_pixels.clear();
+                    // Blast a black frame immediately so physical LED matrix turns completely dark
+                    matrix_buffer.clear();
+                    last_frame_pixels.clone_from(&matrix_buffer.pixels);
+                    let _ = bridge.send_command(BleCommand::FrameRgb {
+                        rgb: matrix_buffer.pixels.clone(),
+                        width: matrix_buffer.width,
+                        height: matrix_buffer.height,
+                    });
                     let _ = bridge.send_command(BleCommand::SetPower(false));
                 }
                 last_power = Some(desired_power);

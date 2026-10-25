@@ -326,7 +326,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         if matches!(newer, BleCommand::FrameRgb { .. }) {
                             cmd = newer;
                         } else {
-                            cmd = newer;
+                            pending_cmd = Some(newer);
                             break;
                         }
                     }
@@ -343,8 +343,20 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                             // Give the iPixel controller 150ms to wake up before receiving commands
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(150);
                         } else {
-                            // Give any in-flight PNG frame decode 100ms to completely finish in the iPixel MCU
+                            // Sleep sequence:
+                            // 1. Give any preceding black frame 100ms to completely finish decoding into display buffer
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
+                            // 2. Dim hardware brightness to 0% to extinguish any residual LED leakage
+                            let b0_pkt = make_brightness_cmd(0);
+                            let _ = write_char.write_value(&b0_pkt, false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                            // 3. Disable DIY mode on iPixel controller
+                            let diy_off_pkt = make_diy_mode_cmd(false);
+                            let _ = write_char.write_value(&diy_off_pkt, false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                            // 4. Send power off command twice to ensure delivery without lossy packet drop
+                            let _ = write_char.write_value(&pkt, false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
                         }
                         pkt
                     }
