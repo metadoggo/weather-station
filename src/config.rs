@@ -45,8 +45,8 @@ pub const BLE_CHUNK_DELAY_MS: u64 = 4;
 /// GPIO pin connected to HLK-LD2420 digital OUT pin (fallback GPIO mode)
 pub const RADAR_PRESENCE_GPIO: u8 = 0;
 
-/// Off-delay in seconds after human presence ceases before powering off the iPixel display (90s hold time prevents dropouts during still sitting/reading)
-pub const RADAR_OFF_DELAY_SECS: u64 = 90;
+/// Off-delay in seconds after human presence ceases before powering off the iPixel display
+pub const RADAR_OFF_DELAY_SECS: u64 = 15;
 
 /// UART TX pin on ESP32 connected to LD2420 RX pin
 pub const RADAR_UART_TX_GPIO: u8 = 1;
