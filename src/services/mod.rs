@@ -6,8 +6,10 @@ pub mod radar;
 pub mod rgb_led;
 pub mod sun;
 pub mod weather;
+pub mod config_store;
 
 pub use backoff::ExponentialBackoff;
+pub use config_store::{ConfigStore, StationConfig};
 pub use geo::{resolve_location, GeoLocation};
 pub use network_controller::NetworkActivityController;
 pub use radar::RadarService;

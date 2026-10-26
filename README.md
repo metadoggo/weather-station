@@ -59,12 +59,24 @@ Once booted, the firmware connects to the iPixel matrix via BLE Central and quer
 
 ---
 
-## Configuration
+## Configuration & Web Setup
 
-Settings can be edited in [src/config.rs](file:///Users/huy/Workspace/Radiant/school-weather-station/src/config.rs):
+Wi-Fi credentials and geolocation details are configured dynamically via a captive portal web interface and stored persistently in the ESP32's non-volatile memory (NVS):
 
-- `WIFI_SSID` & `WIFI_PASS`: Wi-Fi credentials (configured for local network with SoftAP fallback).
+1. **First Boot or Wi-Fi Disconnected**:
+   - The ESP32 enables its onboard SoftAP (`WeatherStation-C6`, password: `12345678`).
+   - The iPixel panel displays the SoftAP SSID, Password, and Setup IP (`192.168.71.1`).
+   - Connecting any smartphone or PC opens the Captive Portal setup interface automatically.
+   - The Web UI provides a Wi-Fi scanner, password toggle, and a 1-click **"Auto-Detect My Location"** button (detecting GPS coordinates and timezone).
+   - The ESP32 validates the credentials live on the Station interface in Mixed mode before confirming and persisting them to NVS.
+2. **Connected Operation**:
+   - The SoftAP is automatically disabled to conserve power and RF spectrum for BLE.
+   - The web interface remains accessible on your local home network at `http://<device-ip>/`.
+   - If Wi-Fi is ever lost, the device automatically reverts to `Configuration::Mixed`, keeps retrying connection in the background, and re-enables the SoftAP and on-display setup credentials.
+
+Hardware & BLE defaults can still be fine-tuned in [src/config.rs](file:///Users/huy/Workspace/Radiant/school-weather-station/src/config.rs):
+- `AP_SSID` & `AP_PASS`: SoftAP fallback credentials.
 - `BLE_TARGET_NAME_PREFIX`: Default prefix is `"LED_BLE_"`.
 - `BLE_TARGET_ADDR_OVERRIDE`: Optional specific MAC address (leave empty to scan and connect automatically).
-- `WEATHER_REFRESH_SECS`: Refresh interval (default 600s = 10 minutes).
-- `DEFAULT_LATITUDE` & `DEFAULT_LONGITUDE`: Geolocation fallback coordinates (Central London).
+- `WEATHER_REFRESH_SECS`: Refresh interval (default 900s = 15 minutes).
+- `DEFAULT_LATITUDE`, `DEFAULT_LONGITUDE`, `DEFAULT_CITY`, `DEFAULT_TIMEZONE`: Fallback coordinates if unconfigured.

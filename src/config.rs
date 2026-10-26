@@ -4,13 +4,10 @@
 // GENERIC NETWORK & CLOUD SERVICE SETTINGS
 // =============================================================================
 
-/// Wi-Fi Credentials
-pub const WIFI_SSID: &str = "Almond 🪿";
-pub const WIFI_PASS: &str = "Woofwoof245";
-
-/// SoftAP Fallback Settings
+/// SoftAP Configuration & Captive Portal Settings
 pub const AP_SSID: &str = "WeatherStation-C6";
 pub const AP_PASS: &str = "12345678";
+pub const AP_IP: &str = "192.168.71.1";
 
 /// Weather Configuration: fetch every 15 minutes (cached in-memory at all other times)
 pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes

@@ -17,12 +17,14 @@ use school_weather_station::config::{
     ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
 };
 use school_weather_station::services::{
-    fetch_weather, get_daylight_phase, get_next_sun_event, resolve_location, DaylightPhase,
-    ExponentialBackoff, NetworkActivityController, RadarService, RgbLedDriver, WeatherData,
+    fetch_weather, get_daylight_phase, get_next_sun_event, resolve_location, ConfigStore,
+    DaylightPhase, ExponentialBackoff, NetworkActivityController, RadarService, RgbLedDriver,
+    WeatherData,
 };
 use school_weather_station::weather::{
-    render_adaptive, CurrentInfo, DisplayStyle, MatrixBuffer,
+    render_adaptive, render_setup_screen, CurrentInfo, DisplayStyle, MatrixBuffer,
 };
+use school_weather_station::web::WebServer;
 use school_weather_station::wifi::WifiManager;
 
 const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -108,7 +110,9 @@ fn main() -> anyhow::Result<()> {
 
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take().ok();
+    let nvs = EspDefaultNvsPartition::take()?;
+    let config_store = ConfigStore::new(nvs.clone())?;
+    let initial_cfg = config_store.load();
 
     // Initialize HLK-LD2420 mmWave Radar via UART1 (GPIO 1 TX -> Radar RX, GPIO 2 RX <- Radar TX)
     let radar = RadarService::new();
@@ -124,10 +128,11 @@ fn main() -> anyhow::Result<()> {
     let _ = led_gpio15.set_low(); // Start with LED OFF
     info!("💡 Onboard WS2812 RGB LED (GPIO 8) & status LED (GPIO 15) initialized");
 
-    // 1. Connect to Wi-Fi
-    let wifi_mgr = WifiManager::new(peripherals.modem, sys_loop, nvs)?;
-    let local_ip = wifi_mgr.ip_address.clone();
-    info!("Wi-Fi connection established. Local IP: {}", local_ip);
+    // 1. Initialize Wi-Fi Manager and launch Embedded Web Server
+    let wifi_mgr = Arc::new(WifiManager::new(peripherals.modem, sys_loop, Some(nvs), config_store)?);
+    let _web_server = WebServer::start(wifi_mgr.clone())?;
+    let wifi_status = wifi_mgr.status();
+    info!("Wi-Fi Manager ready. Connected: {}, AP Active: {}", wifi_status.is_connected, wifi_status.is_ap_active);
 
     // 2. Initialize SNTP for live time synchronization with authoritative NTP pool servers
     let sntp_synced = Arc::new(AtomicBool::new(false));
@@ -161,7 +166,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     // 3. Load configured default geolocation (latitude/longitude from config)
-    let location = Arc::new(resolve_location());
+    let location = Arc::new(resolve_location(initial_cfg.as_ref()));
 
     // 4. Initialize weather store with baseline school day data wrapped in Arc to avoid deep cloning
     let weather_store = Arc::new(Mutex::new(Arc::new(WeatherData::default_school_day())));
@@ -185,6 +190,7 @@ fn main() -> anyhow::Result<()> {
     let net_ctrl_bg = network_controller.clone();
     let loc_bg = location.clone();
     let weather_bg = weather_store.clone();
+    let wifi_bg = wifi_mgr.clone();
     std::thread::Builder::new()
         .name("weather_sync".into())
         .stack_size(16384)
@@ -193,6 +199,12 @@ fn main() -> anyhow::Result<()> {
             loop {
                 // Wait until network activity is enabled (presence != NONE)
                 net_ctrl_bg.wait_until_enabled();
+
+                // Only fetch weather if Wi-Fi STA is currently connected
+                if !wifi_bg.is_connected() {
+                    let _ = net_ctrl_bg.wait_timeout_or_interrupted(Duration::from_secs(3));
+                    continue;
+                }
 
                 info!("[Station 96x32] Requesting live weather forecast from Open-Meteo...");
                 let _ = led_gpio15.set_high();
@@ -275,13 +287,25 @@ fn main() -> anyhow::Result<()> {
             None => false,
         };
 
-        // Synchronize onboard WS2812 RGB LED with human presence & distance:
-        // WS2812 RGB LED (GPIO 8): ranges from Red (0.2m) to Ice Blue (8.0m) when detected, immediately OFF when NONE
-        rgb_led.update_presence(
-            pin_detected,
-            radar.distance_cm(),
-            ONBOARD_RGB_BRIGHTNESS_PCT,
-        );
+        let is_ap_active = wifi_mgr.is_ap_active();
+
+        // Synchronize onboard WS2812 RGB LED:
+        // In Setup/AP mode: warm pulsing amber (R=255, G=120, B=0)
+        // In Normal mode: radar presence responsive
+        if is_ap_active {
+            let (r, g, b) = if (second_counter % 2) == 0 {
+                (255, 120, 0)
+            } else {
+                (80, 40, 0)
+            };
+            rgb_led.set_rgb(r, g, b);
+        } else {
+            rgb_led.update_presence(
+                pin_detected,
+                radar.distance_cm(),
+                ONBOARD_RGB_BRIGHTNESS_PCT,
+            );
+        }
 
         // Calculate solar elevation angle and daylight phase
         let mut now_epoch: libc::time_t = 0;
@@ -304,10 +328,14 @@ fn main() -> anyhow::Result<()> {
             // Default to Day (100% full brightness) until authoritative time is confirmed
             (DaylightPhase::Day, 45.0)
         };
-        let target_brightness = daylight_phase.target_brightness_pct();
+        let target_brightness = if is_ap_active {
+            60 // Clear visibility during setup
+        } else {
+            daylight_phase.target_brightness_pct()
+        };
 
-        // Display power is ON only if human presence is active AND daylight phase > 0%
-        let desired_power = is_presence_active && target_brightness > 0;
+        // Display power is ON if AP setup is active OR (presence active AND daylight phase > 0%)
+        let desired_power = is_ap_active || (is_presence_active && target_brightness > 0);
 
         let is_state_transition = last_presence_active != Some(is_presence_active);
 
@@ -391,17 +419,29 @@ fn main() -> anyhow::Result<()> {
         let mut active_style = DisplayStyle::from_dimensions(matrix_buffer.width, matrix_buffer.height);
 
         if is_connected && desired_power {
-            let render_result = render_adaptive(
-                &mut matrix_buffer,
-                &current_info,
-                &current_weather,
-                current_hour,
-                minute,
-                second_counter,
-                is_presence_active,
-            );
-            active_screen_name = render_result.screen_or_panel_name;
-            active_style = render_result.style;
+            if is_ap_active {
+                let st = wifi_mgr.status();
+                render_setup_screen(
+                    &mut matrix_buffer,
+                    &st.ap_ssid,
+                    &st.ap_pass,
+                    &st.ap_ip,
+                    second_counter,
+                );
+                active_screen_name = "WifiSetup";
+            } else {
+                let render_result = render_adaptive(
+                    &mut matrix_buffer,
+                    &current_info,
+                    &current_weather,
+                    current_hour,
+                    minute,
+                    second_counter,
+                    is_presence_active,
+                );
+                active_screen_name = render_result.screen_or_panel_name;
+                active_style = render_result.style;
+            }
 
             // Frame deduplication: only clone and blast if rendered pixels actually changed!
             if matrix_buffer.pixels != last_frame_pixels {

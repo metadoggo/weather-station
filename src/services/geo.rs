@@ -1,9 +1,10 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use log::*;
 
 use crate::config::*;
+use crate::services::config_store::StationConfig;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeoLocation {
     pub lat: f64,
     pub lon: f64,
@@ -22,12 +23,20 @@ impl Default for GeoLocation {
     }
 }
 
-pub fn resolve_location() -> GeoLocation {
-    let loc = GeoLocation::default();
-    info!(
-        "Using configured default location: {} ({:.4}, {:.4}), Timezone: {}",
-        loc.city, loc.lat, loc.lon, loc.timezone
-    );
-    loc
+pub fn resolve_location(config: Option<&StationConfig>) -> GeoLocation {
+    if let Some(cfg) = config {
+        let loc = cfg.resolved_location();
+        info!(
+            "Using configured location: {} ({:.4}, {:.4}), Timezone: {}",
+            loc.city, loc.lat, loc.lon, loc.timezone
+        );
+        loc
+    } else {
+        let loc = GeoLocation::default();
+        info!(
+            "Using fallback default location: {} ({:.4}, {:.4}), Timezone: {}",
+            loc.city, loc.lat, loc.lon, loc.timezone
+        );
+        loc
+    }
 }
-
