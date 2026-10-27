@@ -3,7 +3,7 @@ use embedded_graphics::pixelcolor::Rgb888;
 use super::buffer::MatrixBuffer;
 use super::font::{
     draw_temperature_centered_11px, draw_text, draw_text_centered, draw_text_centered_2x,
-    text_width,
+    draw_text_centered_arial_9px, text_width,
 };
 use super::icons::{
     draw_sun_event_icon, draw_weather_icon_animated, draw_weather_icon_medium_animated,
@@ -77,7 +77,7 @@ fn render_current_info_panel(
     } else {
         info.time_str.replace(':', " ")
     };
-    draw_text_centered_2x(buf, &display_time, 27, 11, Rgb888::new(0, 255, 185)); // Neon mint green
+    draw_text_centered_arial_9px(buf, &display_time, 27, 11, Rgb888::new(0, 255, 185)); // Neon mint green
 
     // 3. Next Sunrise/Sunset Event (y: 24..29, small 1x font)
     let sun_time_w = text_width(&info.next_sun_time_str);
@@ -133,23 +133,25 @@ fn render_current_info_panel(
 ///      - Width communicates precipitation probability (0% = hidden, 10% = 2px, 100% = 19px)
 ///   2. Wind direction/speed, Temperature, Weather Condition icons (100% full brightness)
 fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSlot], tick: usize) {
-    let col_centers = [9, 28, 48, 67, 86];
+    // 5 uniform columns of 19px each across the 96px width (cols 0..19, 19..38, 38..57, 57..76, 76..95)
+    let col_lefts = [0, 19, 38, 57, 76];
+    let col_centers = [9, 28, 47, 66, 85];
 
-    // Top Row (y: 1..5): Time labels for each of the 5 columns
+    // Top Row (y: 0..5): Time labels for each of the 5 columns
     for i in 0..5 {
         let x_center = col_centers[i];
         if let Some(slot) = chart_slots.get(i) {
             let label = slot.label.to_ascii_uppercase();
-            draw_text_centered(buf, &label, x_center, 1, Rgb888::new(255, 215, 80));
+            draw_text_centered(buf, &label, x_center, 0, Rgb888::new(255, 215, 80));
         // Warm gold
         } else {
-            draw_text_centered(buf, "--", x_center, 1, Rgb888::new(70, 95, 120));
+            draw_text_centered(buf, "--", x_center, 0, Rgb888::new(70, 95, 120));
         }
     }
 
     // =========================================================================
     // LAYER 1: Precipitation Bar Chart
-    // (Solid columns rising from the bottom)
+    // (Solid columns rising from the bottom, left-aligned in each column)
     // - Height communicates precipitation amount (mm)
     // - Width communicates precipitation probability (0% = hidden, 10% = 2px, 100% = 19px)
     // =========================================================================
@@ -158,7 +160,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
 
     for i in 0..5 {
         if let Some(slot) = chart_slots.get(i) {
-            let x_center = col_centers[i];
+            let col_left = col_lefts[i];
             let precip_mm = slot.forecast.precip_mm;
             let mut prob = slot.forecast.precip_prob.min(100);
 
@@ -169,7 +171,7 @@ fn render_unified_charts_panel(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
 
             if prob > 0 || precip_mm > 0.0 {
                 let bar_w = ((prob as i32 * 19 + 50) / 100).clamp(2, 19);
-                let bar_x = (x_center - (bar_w / 2)).max(0);
+                let bar_x = col_left;
 
                 let bar_height = if precip_mm >= 2.0 {
                     20

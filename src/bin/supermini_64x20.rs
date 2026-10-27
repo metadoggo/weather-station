@@ -249,6 +249,8 @@ fn main() -> anyhow::Result<()> {
     let mut last_presence_time: Option<std::time::Instant> = Some(std::time::Instant::now());
     let mut last_presence_log_time = std::time::Instant::now();
     let mut was_connected = false;
+    let mut last_connection_epoch: u32 = 0;
+    let mut last_power_off_sync = std::time::Instant::now();
 
     loop {
         // 0. Auto-detect iPixel dimension from BLE query and adapt matrix buffer / styling
@@ -359,10 +361,16 @@ fn main() -> anyhow::Result<()> {
 
         // Automatically sync power state and brightness with BLE matrix
         let is_connected = bridge.is_connected();
+        let current_epoch = bridge.connection_epoch();
+        let connection_restarted = current_epoch != last_connection_epoch;
+        if connection_restarted {
+            last_connection_epoch = current_epoch;
+        }
+
         if is_connected {
             let power_changed = last_power != Some(desired_power);
             let brightness_changed = desired_power && last_brightness != Some(target_brightness);
-            let needs_update = !was_connected || power_changed || brightness_changed;
+            let needs_update = !was_connected || connection_restarted || power_changed || brightness_changed;
 
             if needs_update {
                 if desired_power {
@@ -388,9 +396,15 @@ fn main() -> anyhow::Result<()> {
                         height: matrix_buffer.height,
                     });
                     let _ = bridge.send_command(BleCommand::SetPower(false));
+                    last_power_off_sync = now_instant;
                 }
                 last_power = Some(desired_power);
                 last_brightness = Some(target_brightness);
+            } else if !desired_power && last_power_off_sync.elapsed() >= Duration::from_secs(5) {
+                // Periodic reinforcement: ensure matrix stays powered off while presence is NONE,
+                // guarding against dropped BLE packets or unannounced matrix controller resets.
+                last_power_off_sync = now_instant;
+                let _ = bridge.send_command(BleCommand::SetPower(false));
             }
         }
         was_connected = is_connected;

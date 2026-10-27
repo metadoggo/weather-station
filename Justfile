@@ -91,22 +91,28 @@ flash target="auto" port="":
             ;;
     esac
 
-    IMAGE="target/riscv32imac-esp-espidf/release/weather_station_flash.bin"
     BOOTLOADER="target/riscv32imac-esp-espidf/release/bootloader.bin"
     APP="target/riscv32imac-esp-espidf/release/school-weather-station"
 
     echo "=== Target Board: $BOARD_NAME ==="
-    echo "=== Generating Unified Flash Image ($FLASH_SIZE Flash, $PARTITIONS) ==="
-    espflash save-image --chip esp32c6 --flash-size "$FLASH_SIZE" --merge --skip-padding \
-        --bootloader "$BOOTLOADER" \
-        --partition-table "$PARTITIONS" \
-        "$APP" "$IMAGE"
-
-    echo "=== Flashing to $BOARD_NAME and launching serial monitor ==="
+    echo "=== Flashing to $BOARD_NAME (preserving NVS) and launching serial monitor ==="
     if [ -n "$PORT" ]; then
-        espflash write-bin 0x0 "$IMAGE" --port "$PORT" --monitor
+        espflash flash \
+            --chip esp32c6 \
+            --flash-size "$FLASH_SIZE" \
+            --bootloader "$BOOTLOADER" \
+            --partition-table "$PARTITIONS" \
+            --port "$PORT" \
+            --monitor \
+            "$APP"
     else
-        espflash write-bin 0x0 "$IMAGE" --monitor
+        espflash flash \
+            --chip esp32c6 \
+            --flash-size "$FLASH_SIZE" \
+            --bootloader "$BOOTLOADER" \
+            --partition-table "$PARTITIONS" \
+            --monitor \
+            "$APP"
     fi
 
 # Flash specifically to standard ESP32-C6 (16MB Flash)

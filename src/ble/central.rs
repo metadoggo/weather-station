@@ -32,6 +32,7 @@ pub enum BleCommand {
 #[allow(dead_code)]
 pub struct BleStats {
     pub is_connected: AtomicBool,
+    pub connection_epoch: AtomicU32,
     pub target_name: Mutex<String>,
     pub target_addr: Mutex<String>,
     pub frames_sent: AtomicU32,
@@ -45,6 +46,7 @@ impl BleStats {
     pub fn new(default_width: u32, default_height: u32) -> Self {
         Self {
             is_connected: AtomicBool::new(false),
+            connection_epoch: AtomicU32::new(0),
             target_name: Mutex::new(String::new()),
             target_addr: Mutex::new(String::new()),
             frames_sent: AtomicU32::new(0),
@@ -110,6 +112,10 @@ impl BleBridge {
         self.stats.is_connected.load(Ordering::Relaxed)
     }
 
+    pub fn connection_epoch(&self) -> u32 {
+        self.stats.connection_epoch.load(Ordering::Relaxed)
+    }
+
     pub fn matrix_dimensions(&self) -> (usize, usize) {
         (
             self.stats.matrix_width.load(Ordering::Relaxed) as usize,
@@ -123,6 +129,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
     info!("Starting BLE Central task on ESP32-C6...");
 
     let ble_device = BLEDevice::take();
+    let mut has_queried_dimensions = false;
 
     loop {
         info!(
@@ -282,13 +289,18 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             }
 
             // Initialization sequence for iPixel display: query matrix resolution with CMD 0x8001
-            info!("Querying iPixel matrix resolution...");
-            write_char
-                .write_value(&make_query_time_cmd(12, 0, 0), false)
-                .await?;
-            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+            // Only query on first discovery to avoid waking up the stock iPixel clock on reconnects
+            if !has_queried_dimensions {
+                info!("Querying iPixel matrix resolution...");
+                write_char
+                    .write_value(&make_query_time_cmd(12, 0, 0), false)
+                    .await?;
+                esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                has_queried_dimensions = true;
+            }
 
             info!("Ready! Blasting loop active. Ingested frames will be streamed to matrix.");
+            stats.connection_epoch.fetch_add(1, Ordering::SeqCst);
             stats.is_connected.store(true, Ordering::SeqCst);
 
             let mut diy_mode_active = false;
@@ -349,14 +361,14 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                             // 2. Dim hardware brightness to 0% to extinguish any residual LED leakage
                             let b0_pkt = make_brightness_cmd(0);
                             let _ = write_char.write_value(&b0_pkt, false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
-                            // 3. Disable DIY mode on iPixel controller
-                            let diy_off_pkt = make_diy_mode_cmd(false);
-                            let _ = write_char.write_value(&diy_off_pkt, false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
-                            // 4. Send power off command twice to ensure delivery without lossy packet drop
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                            // 3. Send power off command multiple times spaced out to guarantee delivery over BLE
+                            // (Do NOT disable DIY mode: exiting DIY mode causes stock iPixel controllers to switch
+                            // back to internal factory clock / animation mode, turning the display back on!)
                             let _ = write_char.write_value(&pkt, false).await;
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(30);
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                            let _ = write_char.write_value(&pkt, false).await;
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                         }
                         pkt
                     }

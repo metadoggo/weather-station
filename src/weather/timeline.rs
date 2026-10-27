@@ -11,15 +11,8 @@ pub struct ForecastSlot {
     pub forecast: HourlyForecast,
 }
 
-fn hour_24_to_12(hour: u8) -> u8 {
-    match hour % 12 {
-        0 => 12,
-        h => h,
-    }
-}
-
 fn format_hour_range_label(start_hour: u8, end_hour: u8) -> Rc<str> {
-    format!("{}-{}", start_hour, end_hour).into()
+    format!("{}.{}", start_hour, end_hour).into()
 }
 
 fn is_night_hour(hour: u8, is_day: bool) -> bool {
@@ -302,17 +295,11 @@ mod tests {
 
     #[test]
     fn test_hour_conversions() {
-        assert_eq!(hour_24_to_12(0), 12);
-        assert_eq!(hour_24_to_12(1), 1);
-        assert_eq!(hour_24_to_12(12), 12);
-        assert_eq!(hour_24_to_12(13), 1);
-        assert_eq!(hour_24_to_12(23), 11);
-
-        assert_eq!(&*format_hour_range_label(7, 9), "7-9");
-        assert_eq!(&*format_hour_range_label(10, 12), "10-12");
-        assert_eq!(&*format_hour_range_label(14, 16), "2-4");
-        assert_eq!(&*format_hour_range_label(21, 23), "9-11");
-        assert_eq!(&*format_hour_range_label(22, 0), "10-12");
+        assert_eq!(&*format_hour_range_label(7, 9), "7.9");
+        assert_eq!(&*format_hour_range_label(10, 12), "10.12");
+        assert_eq!(&*format_hour_range_label(14, 16), "14.16");
+        assert_eq!(&*format_hour_range_label(21, 23), "21.23");
+        assert_eq!(&*format_hour_range_label(22, 0), "22.0");
     }
 
     #[test]
@@ -321,63 +308,63 @@ mod tests {
 
         // 5:01pm (17:01) -> nearest 5pm -> starts at 6pm
         // Col 1 = 6pm, Col 2 = 7pm, Col 3 = 8pm
-        // Col 4 starts at 9pm (before 11pm) -> 9-11pm
-        // Col 5 starts at 12am (night) -> 7-9am (tomorrow)
+        // Col 4 starts at 9pm (before 11pm) -> 9.11
+        // Col 5 starts at 12am (night) -> 7.9 (tomorrow)
         let s1 = select_8h_forecast_slots(&weather, 17, 1);
         assert_eq!(s1.len(), 6);
         assert_eq!(&*s1[0].label, "NOW");
         assert_eq!(&*s1[1].label, "6");
         assert_eq!(&*s1[2].label, "7");
         assert_eq!(&*s1[3].label, "8");
-        assert_eq!(&*s1[4].label, "9-11");
+        assert_eq!(&*s1[4].label, "9.11");
         assert!(!s1[4].is_tomorrow);
-        assert_eq!(&*s1[5].label, "7-9");
+        assert_eq!(&*s1[5].label, "7.9");
         assert!(s1[5].is_tomorrow);
 
         // 5:30pm (17:30) -> nearest 6pm -> starts at 7pm
         // Col 1 = 7pm, Col 2 = 8pm, Col 3 = 9pm
-        // Col 4 starts at 10pm (before 11pm) -> 10-12pm
-        // Col 5 starts at 1am (night) -> 7-9am (tomorrow)
+        // Col 4 starts at 10pm (before 11pm) -> 10.12
+        // Col 5 starts at 1am (night) -> 7.9 (tomorrow)
         let s2 = select_8h_forecast_slots(&weather, 17, 30);
         assert_eq!(&*s2[1].label, "7");
         assert_eq!(&*s2[2].label, "8");
         assert_eq!(&*s2[3].label, "9");
-        assert_eq!(&*s2[4].label, "10-12");
+        assert_eq!(&*s2[4].label, "10.12");
         assert!(!s2[4].is_tomorrow);
-        assert_eq!(&*s2[5].label, "7-9");
+        assert_eq!(&*s2[5].label, "7.9");
         assert!(s2[5].is_tomorrow);
 
         // 6:30pm (18:30) -> nearest 7pm -> starts at 8pm
         // Col 1 = 8pm, Col 2 = 9pm, Col 3 = 10pm
-        // Col 4 starts at 11pm (night) -> jumps to 7-9am (tomorrow), Col 5 becomes 10-12pm (tomorrow)
+        // Col 4 starts at 11pm (night) -> jumps to 7.9 (tomorrow), Col 5 becomes 10.12 (tomorrow)
         let s3 = select_8h_forecast_slots(&weather, 18, 30);
         assert_eq!(&*s3[1].label, "8");
         assert_eq!(&*s3[2].label, "9");
         assert_eq!(&*s3[3].label, "10");
-        assert_eq!(&*s3[4].label, "7-9");
+        assert_eq!(&*s3[4].label, "7.9");
         assert!(s3[4].is_tomorrow);
-        assert_eq!(&*s3[5].label, "10-12");
+        assert_eq!(&*s3[5].label, "10.12");
         assert!(s3[5].is_tomorrow);
 
         // 11:15pm (23:15) -> nearest 11pm -> starts at 12am tomorrow
-        // Col 1 = 12am, Col 2 = 1am, Col 3 = 2am, Col 4 = 7-9am, Col 5 = 10-12pm
+        // Col 1 = 12am, Col 2 = 1am, Col 3 = 2am, Col 4 = 7.9, Col 5 = 10.12
         let s4 = select_8h_forecast_slots(&weather, 23, 15);
         assert_eq!(&*s4[1].label, "12");
         assert_eq!(&*s4[2].label, "1");
         assert_eq!(&*s4[3].label, "2");
-        assert_eq!(&*s4[4].label, "7-9");
+        assert_eq!(&*s4[4].label, "7.9");
         assert!(s4[4].is_tomorrow);
-        assert_eq!(&*s4[5].label, "10-12");
+        assert_eq!(&*s4[5].label, "10.12");
         assert!(s4[5].is_tomorrow);
 
         // 10:00am -> nearest 10am -> starts at 11am
-        // Col 1 = 11am, Col 2 = 12pm, Col 3 = 1pm, Col 4 = 2-4pm, Col 5 = 5-7pm
+        // Col 1 = 11am, Col 2 = 12pm, Col 3 = 1pm, Col 4 = 14.16, Col 5 = 17.19
         let s5 = select_8h_forecast_slots(&weather, 10, 0);
         assert_eq!(&*s5[1].label, "11");
         assert_eq!(&*s5[2].label, "12");
-        assert_eq!(&*s5[3].label, "1");
-        assert_eq!(&*s5[4].label, "2-4");
-        assert_eq!(&*s5[5].label, "5-7");
+        assert_eq!(&*s5[3].label, "13");
+        assert_eq!(&*s5[4].label, "14.16");
+        assert_eq!(&*s5[5].label, "17.19");
         assert!(!s5[5].is_tomorrow);
     }
 }
