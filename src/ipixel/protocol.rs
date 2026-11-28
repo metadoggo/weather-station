@@ -142,17 +142,40 @@ fn paeth_predictor(a: i16, b: i16, c: i16) -> u8 {
 }
 
 /// Applies adaptive PNG scanline filtering (None, Sub, Up, Paeth) selecting the filter
-/// Applies adaptive PNG scanline filtering (None, Sub, Up, Paeth) selecting the filter
 /// that maximizes runs of zeros for optimal DEFLATE / fdeflate compression.
-/// Streamlines row reading to avoid allocating a full RGBA buffer (saving ~12KB SRAM per frame).
+/// Uses stack-allocated row buffers for widths up to 128px (zero temporary row heap allocations)
+/// and short-circuits when a scanline achieves 100% zero bytes.
 fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height: usize) -> Vec<u8> {
-    let bpp = 4;
-    let row_len = width * bpp;
+    const BPP: usize = 4;
+    const STACK_ROW_CAP: usize = 512; // 128px * 4 BPP
+    let row_len = width * BPP;
     let mut out = Vec::with_capacity(height * (1 + row_len));
-    let mut prev_row = vec![0u8; row_len];
-    let mut curr_row = vec![0u8; row_len];
-    let mut candidate = vec![0u8; row_len];
-    let mut best_filtered = vec![0u8; row_len];
+
+    let mut stack_prev = [0u8; STACK_ROW_CAP];
+    let mut stack_curr = [0u8; STACK_ROW_CAP];
+    let mut stack_cand = [0u8; STACK_ROW_CAP];
+    let mut stack_best = [0u8; STACK_ROW_CAP];
+
+    let mut heap_bufs = if row_len > STACK_ROW_CAP {
+        vec![0u8; row_len * 4]
+    } else {
+        Vec::new()
+    };
+
+    let (prev_row, curr_row, candidate, best_filtered): (&mut [u8], &mut [u8], &mut [u8], &mut [u8]) =
+        if row_len <= STACK_ROW_CAP {
+            (
+                &mut stack_prev[..row_len],
+                &mut stack_curr[..row_len],
+                &mut stack_cand[..row_len],
+                &mut stack_best[..row_len],
+            )
+        } else {
+            let (a, rest) = heap_bufs.split_at_mut(row_len);
+            let (b, rest) = rest.split_at_mut(row_len);
+            let (c, d) = rest.split_at_mut(row_len);
+            (a, b, c, d)
+        };
 
     for y in 0..height {
         if is_rgba {
@@ -174,12 +197,11 @@ fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height:
         let mut best_score = -1i32;
 
         for f in [0u8, 1, 2, 4] {
-            candidate.clear();
             let mut zeros = 0i32;
             for x in 0..row_len {
-                let a = if x >= bpp { curr_row[x - bpp] } else { 0 };
+                let a = if x >= BPP { curr_row[x - BPP] } else { 0 };
                 let b = if y > 0 { prev_row[x] } else { 0 };
-                let c = if y > 0 && x >= bpp { prev_row[x - bpp] } else { 0 };
+                let c = if y > 0 && x >= BPP { prev_row[x - BPP] } else { 0 };
 
                 let val = match f {
                     0 => curr_row[x],
@@ -191,19 +213,22 @@ fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height:
                 if val == 0 {
                     zeros += 1;
                 }
-                candidate.push(val);
+                candidate[x] = val;
             }
             if zeros > best_score {
                 best_score = zeros;
                 best_filter = f;
-                std::mem::swap(&mut best_filtered, &mut candidate);
+                best_filtered.copy_from_slice(candidate);
+                if zeros == row_len as i32 {
+                    break;
+                }
             }
         }
 
         out.push(best_filter);
-        out.extend_from_slice(&best_filtered);
+        out.extend_from_slice(best_filtered);
 
-        std::mem::swap(&mut prev_row, &mut curr_row);
+        prev_row.copy_from_slice(curr_row);
     }
     out
 }

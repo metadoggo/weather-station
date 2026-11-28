@@ -15,5 +15,5 @@ pub use network_controller::NetworkActivityController;
 pub use radar::RadarService;
 pub use rgb_led::{distance_to_rgb, RgbLedDriver};
 pub use sun::{calculate_sunrise_sunset, get_daylight_phase, get_next_sun_event, DaylightPhase};
-pub use weather::{fetch_weather, HourlyForecast, WeatherCondition, WeatherData};
+pub use weather::{fetch_weather, invalidate_weather_cache, HourlyForecast, WeatherCondition, WeatherData};
 

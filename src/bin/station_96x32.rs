@@ -17,7 +17,7 @@ use school_weather_station::config::{
     ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
 };
 use school_weather_station::services::{
-    fetch_weather, get_daylight_phase, get_next_sun_event, resolve_location, ConfigStore,
+    fetch_weather, get_daylight_phase, get_next_sun_event, ConfigStore,
     DaylightPhase, ExponentialBackoff, NetworkActivityController, RadarService, RgbLedDriver,
     WeatherData,
 };
@@ -112,7 +112,6 @@ fn main() -> anyhow::Result<()> {
     let sys_loop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
     let config_store = ConfigStore::new(nvs.clone())?;
-    let initial_cfg = config_store.load();
 
     // Initialize HLK-LD2420 mmWave Radar via UART1 (GPIO 1 TX -> Radar RX, GPIO 2 RX <- Radar TX)
     let radar = RadarService::new();
@@ -165,13 +164,10 @@ fn main() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // 3. Load configured default geolocation (latitude/longitude from config)
-    let location = Arc::new(resolve_location(initial_cfg.as_ref()));
-
-    // 4. Initialize weather store with baseline school day data wrapped in Arc to avoid deep cloning
+    // 3. Initialize weather store with baseline school day data wrapped in Arc to avoid deep cloning
     let weather_store = Arc::new(Mutex::new(Arc::new(WeatherData::default_school_day())));
 
-    // 5. Initialize BLE Command Pipeline & Bridge for 96x32 Matrix
+    // 4. Initialize BLE Command Pipeline & Bridge for 96x32 Matrix
     // Starting BLE after Wi-Fi prevents 2.4GHz antenna contention during Wi-Fi association
     let (bridge, ble_rx) = BleBridge::with_dimensions(16, MATRIX_WIDTH, MATRIX_HEIGHT);
     let bridge = Arc::new(bridge);
@@ -184,11 +180,11 @@ fn main() -> anyhow::Result<()> {
             run_ble_central_task(ble_stats, ble_rx);
         })?;
 
-    // 6. Background Weather Sync Task coordinated by NetworkActivityController
+    // 5. Background Weather Sync Task coordinated by NetworkActivityController
     // Network activity is paused when presence is NONE, and restarted when presence is detected.
     let network_controller = NetworkActivityController::new(false);
+    wifi_mgr.set_network_controller(network_controller.clone());
     let net_ctrl_bg = network_controller.clone();
-    let loc_bg = location.clone();
     let weather_bg = weather_store.clone();
     let wifi_bg = wifi_mgr.clone();
     std::thread::Builder::new()
@@ -206,6 +202,7 @@ fn main() -> anyhow::Result<()> {
                     continue;
                 }
 
+                let loc_bg = wifi_bg.location();
                 info!("[Station 96x32] Requesting live weather forecast from Open-Meteo...");
                 let _ = led_gpio15.set_high();
                 let fetch_result = fetch_weather(&loc_bg);
@@ -251,6 +248,11 @@ fn main() -> anyhow::Result<()> {
     let mut was_connected = false;
     let mut last_connection_epoch: u32 = 0;
     let mut last_power_off_sync = std::time::Instant::now();
+    let mut power_off_sync_count: u8 = 0;
+    let mut last_frame_sent_time: Option<std::time::Instant> = None;
+    let mut cached_solar_key: Option<(i32, i32, i32, i32, bool)> = None;
+    let mut cached_solar_val: (DaylightPhase, f64, bool, String) =
+        (DaylightPhase::Day, 45.0, true, "06:00".to_string());
 
     loop {
         // 0. Auto-detect iPixel dimension from BLE query and adapt matrix buffer / styling
@@ -266,6 +268,7 @@ fn main() -> anyhow::Result<()> {
             );
             matrix_buffer = MatrixBuffer::new(detected_width, detected_height);
             last_frame_pixels.clear();
+            last_frame_sent_time = None;
             second_counter = 0;
         }
 
@@ -324,12 +327,29 @@ fn main() -> anyhow::Result<()> {
             false
         };
 
-        let (daylight_phase, sun_elevation) = if is_time_synced {
-            get_daylight_phase(location.lat, location.lon, now_epoch as i64)
-        } else {
-            // Default to Day (100% full brightness) until authoritative time is confirmed
-            (DaylightPhase::Day, 45.0)
-        };
+        let location = wifi_mgr.location();
+        let current_min = time_str[3..5].parse::<i32>().unwrap_or(-1);
+        let solar_key = (
+            current_min,
+            utc_offset,
+            (location.lat * 1000.0) as i32,
+            (location.lon * 1000.0) as i32,
+            is_time_synced,
+        );
+        if cached_solar_key != Some(solar_key) {
+            cached_solar_key = Some(solar_key);
+            let (phase, elev) = if is_time_synced {
+                get_daylight_phase(location.lat, location.lon, now_epoch as i64)
+            } else {
+                (DaylightPhase::Day, 45.0)
+            };
+            let (next_is_rise, next_time_str) =
+                get_next_sun_event(location.lat, location.lon, now_epoch as i64, utc_offset);
+            cached_solar_val = (phase, elev, next_is_rise, next_time_str);
+        }
+
+        let (daylight_phase, sun_elevation, next_sun_is_sunrise, ref next_sun_time_str) =
+            cached_solar_val;
         let target_brightness = if is_ap_active {
             60 // Clear visibility during setup
         } else {
@@ -347,6 +367,7 @@ fn main() -> anyhow::Result<()> {
                 info!("🎯 Presence detected: restarting screen rotation and network activity");
                 second_counter = 0;
                 last_frame_pixels.clear();
+                last_frame_sent_time = None;
                 network_controller.restart_network();
             } else {
                 info!("🚶 Presence is NONE: disabling screen rotation and all network activity");
@@ -373,6 +394,7 @@ fn main() -> anyhow::Result<()> {
             let needs_update = !was_connected || connection_restarted || power_changed || brightness_changed;
 
             if needs_update {
+                power_off_sync_count = 0;
                 if desired_power {
                     info!(
                         "💡 Human presence active! Powering display ON (brightness: {}%).",
@@ -381,6 +403,7 @@ fn main() -> anyhow::Result<()> {
                     let _ = bridge.send_command(BleCommand::SetPower(true));
                     let _ = bridge.send_command(BleCommand::SetBrightness(target_brightness));
                     last_frame_pixels.clear(); // Force immediate redraw on wake
+                    last_frame_sent_time = None;
                 } else {
                     if !is_presence_active {
                         info!("🚶 No human presence detected. Powering display OFF.");
@@ -389,7 +412,8 @@ fn main() -> anyhow::Result<()> {
                     }
                     // Blast a black frame immediately so physical LED matrix turns completely dark
                     matrix_buffer.clear();
-                    last_frame_pixels.clone_from(&matrix_buffer.pixels);
+                    last_frame_pixels.clear();
+                    last_frame_sent_time = None;
                     let _ = bridge.send_command(BleCommand::FrameRgb {
                         rgb: matrix_buffer.pixels.clone(),
                         width: matrix_buffer.width,
@@ -400,33 +424,18 @@ fn main() -> anyhow::Result<()> {
                 }
                 last_power = Some(desired_power);
                 last_brightness = Some(target_brightness);
-            } else if !desired_power && last_power_off_sync.elapsed() >= Duration::from_secs(5) {
-                // Periodic reinforcement: ensure matrix stays powered off while presence is NONE,
-                // guarding against dropped BLE packets or unannounced matrix controller resets.
+            } else if !desired_power
+                && power_off_sync_count < 3
+                && last_power_off_sync.elapsed() >= Duration::from_secs(10)
+            {
+                // Bounded sleep reinforcement (max 3 retries): ensures display stays off
+                // without waking the BLE radio all night.
                 last_power_off_sync = now_instant;
+                power_off_sync_count += 1;
                 let _ = bridge.send_command(BleCommand::SetPower(false));
             }
         }
         was_connected = is_connected;
-
-        // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
-        let colon_blink = (current_sec % 2) == 0;
-
-        let (next_sun_is_sunrise, next_sun_time_str) =
-            get_next_sun_event(location.lat, location.lon, now_epoch as i64, utc_offset);
-
-        let current_info = CurrentInfo {
-            day_str,
-            date_day_str,
-            date_mon_str,
-            time_str: time_str.clone(),
-            colon_blink,
-            next_sun_is_sunrise,
-            next_sun_time_str,
-        };
-
-        // Extract minute for timeline forecasting
-        let minute = time_str[3..5].parse::<u8>().unwrap_or(0);
 
         // Render and stream frames to BLE matrix using adaptive display styling
         let mut active_screen_name = "Off";
@@ -444,6 +453,18 @@ fn main() -> anyhow::Result<()> {
                 );
                 active_screen_name = "WifiSetup";
             } else {
+                // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
+                let colon_blink = (current_sec % 2) == 0;
+                let minute = current_min.max(0) as u8;
+                let current_info = CurrentInfo {
+                    day_str,
+                    date_day_str,
+                    date_mon_str,
+                    time_str: time_str.clone(),
+                    colon_blink,
+                    next_sun_is_sunrise,
+                    next_sun_time_str: next_sun_time_str.clone(),
+                };
                 let render_result = render_adaptive(
                     &mut matrix_buffer,
                     &current_info,
@@ -457,19 +478,27 @@ fn main() -> anyhow::Result<()> {
                 active_style = render_result.style;
             }
 
-            // Frame deduplication: only clone and blast if rendered pixels actually changed!
-            if matrix_buffer.pixels != last_frame_pixels {
-                last_frame_pixels.clone_from(&matrix_buffer.pixels);
-                let _ = bridge.send_command(BleCommand::FrameRgb {
-                    rgb: matrix_buffer.pixels.clone(),
-                    width: matrix_buffer.width,
-                    height: matrix_buffer.height,
-                });
+            // Frame deduplication with periodic keyframe refresh:
+            // Only mark as sent if queued successfully so dropped frames retry on the next tick.
+            let needs_keyframe = last_frame_sent_time
+                .map(|t| t.elapsed() >= Duration::from_secs(10))
+                .unwrap_or(true);
+            if matrix_buffer.pixels != last_frame_pixels || needs_keyframe {
+                if bridge
+                    .send_command(BleCommand::FrameRgb {
+                        rgb: matrix_buffer.pixels.clone(),
+                        width: matrix_buffer.width,
+                        height: matrix_buffer.height,
+                    })
+                    .is_ok()
+                {
+                    last_frame_pixels.clone_from(&matrix_buffer.pixels);
+                    last_frame_sent_time = Some(now_instant);
+                }
             }
         }
 
         // Minute heartbeat tracker
-        let current_min = time_str[3..5].parse::<i32>().unwrap_or(-1);
         if current_min != last_minute {
             last_minute = current_min;
             info!(
@@ -479,7 +508,7 @@ fn main() -> anyhow::Result<()> {
                 matrix_buffer.height,
                 active_screen_name,
                 time_str,
-                current_info.day_str,
+                day_str,
                 if pin_detected { "DETECTED" } else if is_presence_active { "HOLD" } else { "NONE" },
                 if desired_power { "ON" } else { "OFF" },
                 sun_elevation,
@@ -493,10 +522,14 @@ fn main() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_millis(500));
             second_counter = second_counter.wrapping_add(1);
         } else {
-            // High-frequency polling (every 100ms) while asleep so radar wakeups are immediate
+            // High-frequency polling (every 100ms) while asleep so radar wakeups or AP mode changes are immediate
             for _ in 0..10 {
                 if radar.is_present() {
                     last_presence_time = Some(std::time::Instant::now());
+                    rgb_led.update_presence(true, radar.distance_cm(), ONBOARD_RGB_BRIGHTNESS_PCT);
+                    break;
+                }
+                if wifi_mgr.is_ap_active() != is_ap_active {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));

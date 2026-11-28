@@ -2,7 +2,7 @@ use esp32_nimble::{utilities::BleUuid, uuid128, BLEDevice, BLEScan};
 use esp_idf_svc::hal::task::block_on;
 use log::*;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicI16, AtomicI8, AtomicU32, Ordering},
     mpsc::{Receiver, SyncSender},
     Arc, Mutex,
 };
@@ -33,6 +33,8 @@ pub enum BleCommand {
 pub struct BleStats {
     pub is_connected: AtomicBool,
     pub connection_epoch: AtomicU32,
+    pub pending_power: AtomicI8,
+    pub pending_brightness: AtomicI16,
     pub target_name: Mutex<String>,
     pub target_addr: Mutex<String>,
     pub frames_sent: AtomicU32,
@@ -47,6 +49,8 @@ impl BleStats {
         Self {
             is_connected: AtomicBool::new(false),
             connection_epoch: AtomicU32::new(0),
+            pending_power: AtomicI8::new(-1),
+            pending_brightness: AtomicI16::new(-1),
             target_name: Mutex::new(String::new()),
             target_addr: Mutex::new(String::new()),
             frames_sent: AtomicU32::new(0),
@@ -89,14 +93,33 @@ impl BleBridge {
         cmd: BleCommand,
     ) -> Result<(), std::sync::mpsc::TrySendError<BleCommand>> {
         match cmd {
-            BleCommand::SetPower(_) | BleCommand::SetBrightness(_) => {
-                // Control commands must NEVER be dropped due to queue congestion!
-                // If try_send fails, fall back to blocking send so power states are 100% guaranteed.
-                if let Err(std::sync::mpsc::TrySendError::Full(c)) = self.sender.try_send(cmd) {
-                    warn!("BLE queue congested, forcing blocking delivery for control command");
-                    let _ = self.sender.send(c);
+            BleCommand::SetPower(on) => {
+                // Control commands must never block the main loop or be dropped.
+                // Try non-blocking channel send first; if full, coalesce into atomic slot.
+                match self.sender.try_send(BleCommand::SetPower(on)) {
+                    Ok(()) => Ok(()),
+                    Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                        warn!("BLE queue congested; coalescing SetPower({}) into pending slot", on);
+                        self.stats
+                            .pending_power
+                            .store(if on { 1 } else { 0 }, Ordering::SeqCst);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
                 }
-                Ok(())
+            }
+            BleCommand::SetBrightness(b) => {
+                match self.sender.try_send(BleCommand::SetBrightness(b)) {
+                    Ok(()) => Ok(()),
+                    Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                        warn!("BLE queue congested; coalescing SetBrightness({}%) into pending slot", b);
+                        self.stats
+                            .pending_brightness
+                            .store(b.min(100) as i16, Ordering::SeqCst);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
             }
             _ => {
                 let res = self.sender.try_send(cmd);
@@ -130,6 +153,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
     let ble_device = BLEDevice::take();
     let mut has_queried_dimensions = false;
+    let mut scan_retry_secs = 2u64;
 
     loop {
         info!(
@@ -141,8 +165,8 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
         let target_device = block_on(async {
             let mut scan = BLEScan::new();
             scan.active_scan(true)
-                .interval(100)
-                .window(99)
+                .interval(160)
+                .window(80)
                 .start(ble_device, 10000, |device, data| {
                     let addr_str = device.addr().to_string();
                     if !BLE_TARGET_ADDR_OVERRIDE.is_empty()
@@ -169,15 +193,20 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
         });
 
         let target_device = match target_device {
-            Ok(Some(dev)) => dev,
+            Ok(Some(dev)) => {
+                scan_retry_secs = 2;
+                dev
+            }
             Ok(None) => {
-                warn!("Scan completed with no matching iPixel devices found. Retrying in 2 seconds...");
-                std::thread::sleep(Duration::from_secs(2));
+                warn!("Scan completed with no matching iPixel devices found. Retrying in {}s...", scan_retry_secs);
+                std::thread::sleep(Duration::from_secs(scan_retry_secs));
+                scan_retry_secs = (scan_retry_secs * 2).min(12);
                 continue;
             }
             Err(e) => {
-                error!("BLE scan error: {:?}. Retrying in 2 seconds...", e);
-                std::thread::sleep(Duration::from_secs(2));
+                error!("BLE scan error: {:?}. Retrying in {}s...", e, scan_retry_secs);
+                std::thread::sleep(Duration::from_secs(scan_retry_secs));
+                scan_retry_secs = (scan_retry_secs * 2).min(12);
                 continue;
             }
         };
@@ -193,8 +222,8 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
             stats_disc.is_connected.store(false, Ordering::SeqCst);
         });
         client.on_connect(|client| {
-            info!("BLE connected! Requesting connection parameters (15-30ms, 4s timeout)...");
-            if let Err(e) = client.update_conn_params(12, 24, 0, 400) {
+            info!("BLE connected! Requesting connection parameters (15-30ms, latency 2, 4s timeout)...");
+            if let Err(e) = client.update_conn_params(12, 24, 2, 400) {
                 warn!("Failed to update connection parameters: {:?}", e);
             }
         });
@@ -299,6 +328,11 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 has_queried_dimensions = true;
             }
 
+            // Drain any stale queued commands from before disconnect/reconnect
+            while rx.try_recv().is_ok() {}
+            stats.pending_power.store(-1, Ordering::SeqCst);
+            stats.pending_brightness.store(-1, Ordering::SeqCst);
+
             info!("Ready! Blasting loop active. Ingested frames will be streamed to matrix.");
             stats.connection_epoch.fetch_add(1, Ordering::SeqCst);
             stats.is_connected.store(true, Ordering::SeqCst);
@@ -309,23 +343,30 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
             // Command and frame blast loop
             loop {
-                // Poll command queue
-                let mut cmd = if let Some(pending) = pending_cmd.take() {
-                    pending
+                // Prioritize coalesced control commands if queue ever saturated
+                let p_pwr = stats.pending_power.swap(-1, Ordering::SeqCst);
+                let mut cmd = if p_pwr >= 0 {
+                    BleCommand::SetPower(p_pwr != 0)
                 } else {
-                    match rx.try_recv() {
-                        Ok(c) => c,
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {
-                            if !stats.is_connected.load(Ordering::Relaxed) {
-                                warn!("BLE client detected disconnection during idle poll. Reconnecting...");
-                                break;
+                    let p_brt = stats.pending_brightness.swap(-1, Ordering::SeqCst);
+                    if p_brt >= 0 {
+                        BleCommand::SetBrightness(p_brt as u8)
+                    } else if let Some(pending) = pending_cmd.take() {
+                        pending
+                    } else {
+                        match rx.recv_timeout(Duration::from_millis(200)) {
+                            Ok(c) => c,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if !stats.is_connected.load(Ordering::Relaxed) {
+                                    warn!("BLE client detected disconnection during idle poll. Reconnecting...");
+                                    break;
+                                }
+                                continue;
                             }
-                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(20);
-                            continue;
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            info!("Command channel disconnected. Terminating BLE worker.");
-                            return Ok(());
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                info!("Command channel disconnected. Terminating BLE worker.");
+                                return Ok(());
+                            }
                         }
                     }
                 };
@@ -350,27 +391,45 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                     BleCommand::SetPower(on) => {
                         let pkt = make_power_cmd(on);
                         info!("⚡ BLE executing: SetPower({}) [packet: {:02x?}]", on, pkt);
-                        diy_mode_active = false;
                         if on {
-                            // Give the iPixel controller 150ms to wake up before receiving commands
+                            // Power ON first, wait for controller wake, then re-enable DIY mode & brightness
+                            if let Err(e) = write_char.write_value(&pkt, false).await {
+                                anyhow::bail!("SetPower(true) write failed: {:?}", e);
+                            }
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(150);
+                            if let Err(e) = write_char.write_value(&make_diy_mode_cmd(true), false).await {
+                                warn!("DIY mode re-enable on wake failed: {:?}", e);
+                                diy_mode_active = false;
+                            } else {
+                                diy_mode_active = true;
+                            }
+                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                            let b_pkt = make_brightness_cmd(current_brightness);
+                            let _ = write_char.write_value(&b_pkt, false).await;
+                            stats.frames_sent.fetch_add(1, Ordering::Relaxed);
+                            continue;
                         } else {
+                            diy_mode_active = false;
                             // Sleep sequence:
                             // 1. Give any preceding black frame 100ms to completely finish decoding into display buffer
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(100);
                             // 2. Dim hardware brightness to 0% to extinguish any residual LED leakage
                             let b0_pkt = make_brightness_cmd(0);
-                            let _ = write_char.write_value(&b0_pkt, false).await;
+                            if let Err(e) = write_char.write_value(&b0_pkt, false).await {
+                                anyhow::bail!("SetPower(false) brightness 0 write failed: {:?}", e);
+                            }
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                             // 3. Send power off command multiple times spaced out to guarantee delivery over BLE
                             // (Do NOT disable DIY mode: exiting DIY mode causes stock iPixel controllers to switch
                             // back to internal factory clock / animation mode, turning the display back on!)
-                            let _ = write_char.write_value(&pkt, false).await;
+                            if let Err(e) = write_char.write_value(&pkt, false).await {
+                                anyhow::bail!("SetPower(false) write failed: {:?}", e);
+                            }
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                             let _ = write_char.write_value(&pkt, false).await;
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                            pkt
                         }
-                        pkt
                     }
                     BleCommand::SetBrightness(b) => {
                         current_brightness = b;
@@ -403,7 +462,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                                         current_brightness
                                     );
                                 }
-                                Err(e) => warn!("DIY mode write failed: {:?}", e),
+                                Err(e) => anyhow::bail!("DIY mode write failed: {:?}", e),
                             }
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
                         }
@@ -440,8 +499,9 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                             Err(e) => {
                                 retries += 1;
                                 if retries > 5 {
-                                    error!("Failed to write chunk after 5 retries: {:?}", e);
-                                    break;
+                                    // Abort immediately and reconnect rather than sending a truncated PNG frame
+                                    // that freezes the iPixel controller's packet parser.
+                                    anyhow::bail!("Failed to write GATT chunk after 5 retries: {:?}", e);
                                 }
                                 esp_idf_svc::hal::delay::FreeRtos::delay_ms(5);
                             }

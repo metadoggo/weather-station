@@ -37,6 +37,16 @@ pub const CMD_SET_GATE_LIMITS_5M: [u8; 30] = [
     0x04, 0x03, 0x02, 0x01,                         // Footer (4)
 ];
 
+fn send_ld2420_config(uart: &UartDriver<'_>) {
+    let _ = uart.write(&CMD_ENABLE_CONF);
+    FreeRtos::delay_ms(50);
+    let _ = uart.write(&CMD_SET_ENERGY_MODE);
+    FreeRtos::delay_ms(50);
+    let _ = uart.write(&CMD_SET_GATE_LIMITS_5M);
+    FreeRtos::delay_ms(50);
+    let _ = uart.write(&CMD_DISABLE_CONF);
+}
+
 #[derive(Clone)]
 pub struct RadarService {
     is_detected: Arc<AtomicBool>,
@@ -106,18 +116,14 @@ impl RadarService {
 
                 // Attempt to send configuration command to ensure LD2420 is streaming binary frames with 5m room limits
                 FreeRtos::delay_ms(200);
-                let _ = uart.write(&CMD_ENABLE_CONF);
-                FreeRtos::delay_ms(50);
-                let _ = uart.write(&CMD_SET_ENERGY_MODE);
-                FreeRtos::delay_ms(50);
-                let _ = uart.write(&CMD_SET_GATE_LIMITS_5M);
-                FreeRtos::delay_ms(50);
-                let _ = uart.write(&CMD_DISABLE_CONF);
+                send_ld2420_config(&uart);
 
                 let mut ring_buf = [0u8; 512];
                 let mut ring_len = 0usize;
                 let mut last_raw_log = Instant::now();
                 let mut last_valid_frame = Instant::now();
+                let mut last_binary_frame: Option<Instant> = None;
+                let mut last_reinit_attempt = Instant::now();
                 let mut last_state_log: Option<u8> = None;
                 let mut last_periodic_log = Instant::now();
 
@@ -134,6 +140,7 @@ impl RadarService {
 
                 loop {
                     let mut temp = [0u8; 128];
+                    let mut read_err = false;
                     match uart.read(&mut temp, 50) {
                         Ok(n) if n > 0 => {
                             has_received_data.store(true, Ordering::Relaxed);
@@ -162,36 +169,61 @@ impl RadarService {
                                 last_raw_log = Instant::now();
                             }
                         }
-                        _ => {}
+                        Ok(_) => {}
+                        Err(_) => {
+                            read_err = true;
+                        }
                     }
 
-                    // Check for ASCII mode fallback ("ON" / "OFF")
-                    if ring_len >= 3 {
-                        let text = String::from_utf8_lossy(&ring_buf[..ring_len]);
-                        if text.contains("OFF") {
-                            consecutive_clears = consecutive_clears.saturating_add(1);
-                            consecutive_detects = 0;
-                            if consecutive_clears >= CLEAR_DEBOUNCE_FRAMES {
-                                is_detected.store(false, Ordering::Relaxed);
+                    // Check for ASCII mode fallback ("ON" / "OFF") ONLY when no binary frame header is present
+                    // and no binary frame has been decoded recently, consuming each processed line so it cannot latch.
+                    let in_binary_mode = last_binary_frame
+                        .map(|t| t.elapsed() <= Duration::from_secs(3))
+                        .unwrap_or(false);
+                    let has_binary_header = ring_buf[..ring_len]
+                        .windows(4)
+                        .any(|w| w == REPORT_HEADER);
+
+                    if !in_binary_mode && !has_binary_header && ring_len > 0 {
+                        while let Some(eol_pos) = ring_buf[..ring_len]
+                            .iter()
+                            .position(|&b| b == b'\n' || b == b'\r')
+                        {
+                            let line = String::from_utf8_lossy(&ring_buf[..eol_pos]);
+                            let trimmed = line.trim();
+                            if trimmed == "OFF" || trimmed.ends_with("OFF") {
+                                consecutive_clears = consecutive_clears.saturating_add(1);
+                                consecutive_detects = 0;
+                                if consecutive_clears >= CLEAR_DEBOUNCE_FRAMES {
+                                    is_detected.store(false, Ordering::Relaxed);
+                                }
+                                last_valid_frame = Instant::now();
+                                if last_state_log != Some(0) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
+                                    last_state_log = Some(0);
+                                    last_periodic_log = Instant::now();
+                                }
+                            } else if trimmed == "ON" || trimmed.ends_with("ON") {
+                                consecutive_detects = consecutive_detects.saturating_add(1);
+                                consecutive_clears = 0;
+                                if consecutive_detects >= DETECT_DEBOUNCE_FRAMES {
+                                    is_detected.store(true, Ordering::Relaxed);
+                                }
+                                last_valid_frame = Instant::now();
+                                if last_state_log != Some(1) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
+                                    last_state_log = Some(1);
+                                    last_periodic_log = Instant::now();
+                                }
                             }
-                            last_valid_frame = Instant::now();
-                            if last_state_log != Some(0) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
-                                last_state_log = Some(0);
-                                last_periodic_log = Instant::now();
-                                // info!("🎯 [LD2420 ASCII] Target: NONE (OFF)");
+
+                            // Consume line + line terminator(s)
+                            let mut consume_end = eol_pos + 1;
+                            while consume_end < ring_len
+                                && (ring_buf[consume_end] == b'\r' || ring_buf[consume_end] == b'\n')
+                            {
+                                consume_end += 1;
                             }
-                        } else if text.contains("ON") {
-                            consecutive_detects = consecutive_detects.saturating_add(1);
-                            consecutive_clears = 0;
-                            if consecutive_detects >= DETECT_DEBOUNCE_FRAMES {
-                                is_detected.store(true, Ordering::Relaxed);
-                            }
-                            last_valid_frame = Instant::now();
-                            if last_state_log != Some(1) || last_periodic_log.elapsed() >= Duration::from_secs(1) {
-                                last_state_log = Some(1);
-                                last_periodic_log = Instant::now();
-                                // info!("🎯 [LD2420 ASCII] Target: DETECTED (ON)");
-                            }
+                            ring_buf.copy_within(consume_end..ring_len, 0);
+                            ring_len -= consume_end;
                         }
                     }
 
@@ -216,7 +248,7 @@ impl RadarService {
                             let payload_len = u16::from_le_bytes([ring_buf[4], ring_buf[5]]) as usize;
                             let full_frame_len = 4 + 2 + payload_len + 4; // Header(4) + Len(2) + Payload + Footer(4)
 
-                            if full_frame_len > 256 {
+                            if payload_len == 0 || payload_len > 128 || full_frame_len > 256 {
                                 // Invalid payload length, discard corrupt header byte
                                 ring_buf.copy_within(1..ring_len, 0);
                                 ring_len -= 1;
@@ -230,14 +262,44 @@ impl RadarService {
 
                             // Check footer [F8, F7, F6, F5]
                             let footer_start = 6 + payload_len;
-                            if &ring_buf[footer_start..footer_start + 4] == REPORT_FOOTER {
-                                last_valid_frame = Instant::now();
-                                let payload = &ring_buf[6..footer_start];
+                            if &ring_buf[footer_start..footer_start + 4] != REPORT_FOOTER {
+                                // False header or corrupted frame: advance by 1 byte so subsequent valid headers are not skipped
+                                ring_buf.copy_within(1..ring_len, 0);
+                                ring_len -= 1;
+                                continue;
+                            }
 
-                                if !payload.is_empty() {
-                                    let target_state = payload[0];
-                                    let mut dist = 0u16;
+                            let now_frame = Instant::now();
+                            last_valid_frame = now_frame;
+                            last_binary_frame = Some(now_frame);
+                            let payload = &ring_buf[6..footer_start];
 
+                            if !payload.is_empty() {
+                                let target_state = payload[0];
+                                let mut dist = 0u16;
+
+                                if target_state == 0 {
+                                    // Clear rolling energy & distance state when room is empty
+                                    energy_history = [0u16; 5];
+                                    energy_idx = 0;
+                                    energy_count = 0;
+                                    target_distance_cm.store(0, Ordering::Relaxed);
+                                    target_energy.store(0, Ordering::Relaxed);
+
+                                    consecutive_clears = consecutive_clears.saturating_add(1);
+                                    consecutive_detects = 0;
+                                    if consecutive_clears >= CLEAR_DEBOUNCE_FRAMES {
+                                        is_detected.store(false, Ordering::Relaxed);
+                                    }
+
+                                    let should_log = last_state_log != Some(target_state)
+                                        || last_periodic_log.elapsed() >= Duration::from_secs(1);
+                                    if should_log {
+                                        last_state_log = Some(target_state);
+                                        last_periodic_log = Instant::now();
+                                        info!("🎯 [LD2420 UART] Target: NONE (empty room)");
+                                    }
+                                } else {
                                     if payload.len() >= 3 {
                                         dist = u16::from_le_bytes([payload[1], payload[2]]);
                                         target_distance_cm.store(dist, Ordering::Relaxed);
@@ -300,7 +362,7 @@ impl RadarService {
                                         RADAR_MIN_ENERGY == 0 || avg_energy >= RADAR_MIN_ENERGY
                                     };
 
-                                    let raw_detected = target_state > 0 && in_range && has_sufficient_energy;
+                                    let raw_detected = in_range && has_sufficient_energy;
 
                                     // Multi-frame debounce logic
                                     if raw_detected {
@@ -326,7 +388,6 @@ impl RadarService {
                                         last_state_log = Some(target_state);
                                         last_periodic_log = Instant::now();
                                         match target_state {
-                                            0 => info!("🎯 [LD2420 UART] Target: NONE (empty room)"),
                                             1..=3 => {
                                                 let filter_str = if target_gate > MAX_ROOM_GATE {
                                                     " [IGNORED: outside 5m room (Gate > 6)]"
@@ -358,12 +419,12 @@ impl RadarService {
                                 }
                             }
 
-                            // Advance past this frame
+                            // Advance past this valid frame
                             ring_buf.copy_within(full_frame_len..ring_len, 0);
                             ring_len -= full_frame_len;
                         } else {
-                            // Header not found in the first part, clear up to last 3 bytes
-                            if ring_len > 3 {
+                            // Header not found: keep at most last 3 bytes unless waiting for an ASCII line
+                            if (in_binary_mode && ring_len > 3) || ring_len > 64 {
                                 ring_buf.copy_within(ring_len - 3..ring_len, 0);
                                 ring_len = 3;
                             }
@@ -371,17 +432,36 @@ impl RadarService {
                         }
                     }
 
-                    // Periodic warning if completely quiet
-                    if last_valid_frame.elapsed() > Duration::from_secs(4)
-                        && last_raw_log.elapsed() > Duration::from_secs(3)
-                    {
-                        warn!(
-                            "⚠️ [LD2420 UART] No radar packets detected. Confirm wiring: Supermini IO1 -> Radar RX, Supermini IO2 <- Radar TX (OT1/OT2)"
-                        );
-                        last_raw_log = Instant::now();
+                    // Watchdog: clear stuck presence and periodically re-configure LD2420 if UART goes silent
+                    if last_valid_frame.elapsed() > Duration::from_secs(4) {
+                        if is_detected.swap(false, Ordering::Relaxed) {
+                            warn!("⚠️ [LD2420 UART] Radar stream timeout (>4s); clearing stuck presence state");
+                        }
+                        target_distance_cm.store(0, Ordering::Relaxed);
+                        target_energy.store(0, Ordering::Relaxed);
+                        consecutive_detects = 0;
+                        consecutive_clears = 0;
+                        energy_history = [0u16; 5];
+                        energy_idx = 0;
+                        energy_count = 0;
+
+                        if last_raw_log.elapsed() > Duration::from_secs(3) {
+                            warn!(
+                                "⚠️ [LD2420 UART] No radar packets detected. Confirm wiring: Supermini IO1 -> Radar RX, Supermini IO2 <- Radar TX (OT1/OT2)"
+                            );
+                            last_raw_log = Instant::now();
+                        }
+
+                        if last_reinit_attempt.elapsed() > Duration::from_secs(10) {
+                            warn!("📡 [LD2420 UART] Re-sending binary configuration sequence after silence...");
+                            send_ld2420_config(&uart);
+                            last_reinit_attempt = Instant::now();
+                        }
                     }
 
-                    FreeRtos::delay_ms(10);
+                    if read_err {
+                        FreeRtos::delay_ms(10);
+                    }
                 }
             })?;
 

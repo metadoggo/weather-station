@@ -8,7 +8,7 @@ use super::types::CurrentInfo;
 /// Display styling targets supported by the adaptive renderer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayStyle {
-    /// 96x32 Matrix: 2-panel rotation (Current Info & 8h Forecast Charts) with animated icons
+    /// 96x32 Matrix: Single-panel Current Info & Mini-Forecast display with animated icons
     Matrix96x32,
     /// 64x20 Matrix: 4-screen rotation (Current Info, Timeline, Tomorrow, Summary)
     Matrix64x20,
@@ -62,24 +62,12 @@ pub fn render_adaptive(
             }
         }
         DisplayStyle::Matrix96x32 => {
-            // 2 panels rotating every 8 seconds (16 ticks at 500ms/tick)
-            let ticks_per_panel = 16u32;
-            let cycle_ticks = ticks_per_panel * 2;
-            let cycle_tick = second_counter % cycle_ticks;
-            let panel_index = if !is_presence_active {
-                0
-            } else if cycle_tick < ticks_per_panel {
-                0
-            } else {
-                1
-            };
             let anim_tick = (second_counter / 2) as usize;
             let slots = select_8h_forecast_slots(weather, current_hour, minute);
-            render_frame_96x32(buffer, info, &slots, panel_index, anim_tick);
-            let panel_names = ["Current Info", "Unified Charts"];
+            render_frame_96x32(buffer, info, &slots, anim_tick);
             AdaptiveRenderResult {
                 style,
-                screen_or_panel_name: panel_names.get(panel_index).unwrap_or(&"Panel"),
+                screen_or_panel_name: "Current Info",
             }
         }
     }
@@ -134,5 +122,10 @@ mod tests {
         assert_eq!(result.style, DisplayStyle::Matrix96x32);
         assert_eq!(result.screen_or_panel_name, "Current Info");
         assert!(buf.pixels.iter().any(|&p| p > 0));
+
+        // Ensure no panel switching occurs at higher second_counter values
+        let result_later = render_adaptive(&mut buf, &info, &weather, 18, 20, 20, true);
+        assert_eq!(result_later.style, DisplayStyle::Matrix96x32);
+        assert_eq!(result_later.screen_or_panel_name, "Current Info");
     }
 }

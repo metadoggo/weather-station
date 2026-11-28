@@ -157,12 +157,13 @@ pub fn draw_char_scaled(
 
 pub fn text_width_scaled(s: &str, scale: i32) -> i32 {
     let mut w = 0;
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        w += char_width(c) * scale;
-        if i < chars.len() - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             w += 1; // 1px inter-character spacing
         }
+        first = false;
+        w += char_width(c) * scale;
     }
     w
 }
@@ -176,13 +177,13 @@ pub fn draw_text_scaled(
     scale: i32,
 ) -> i32 {
     let mut cur_x = start_x;
-    let char_count = s.chars().count();
-    for (i, c) in s.chars().enumerate() {
-        let cw = draw_char_scaled(buf, c, cur_x, y, color, scale);
-        cur_x += cw;
-        if i < char_count - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             cur_x += 1; // 1px inter-character spacing
         }
+        first = false;
+        cur_x += draw_char_scaled(buf, c, cur_x, y, color, scale);
     }
     cur_x - start_x
 }
@@ -414,25 +415,26 @@ pub fn draw_char_8x(buf: &mut MatrixBuffer, c: char, x: i32, y: i32, color: Rgb8
 
 pub fn text_width_8x(s: &str) -> i32 {
     let mut w = 0;
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        w += char_width_8x(c);
-        if i < chars.len() - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             w += 1; // 1px inter-character spacing
         }
+        first = false;
+        w += char_width_8x(c);
     }
     w
 }
 
 pub fn draw_text_8x(buf: &mut MatrixBuffer, s: &str, start_x: i32, y: i32, color: Rgb888) -> i32 {
     let mut cur_x = start_x;
-    let char_count = s.chars().count();
-    for (i, c) in s.chars().enumerate() {
-        let cw = draw_char_8x(buf, c, cur_x, y, color);
-        cur_x += cw;
-        if i < char_count - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             cur_x += 1;
         }
+        first = false;
+        cur_x += draw_char_8x(buf, c, cur_x, y, color);
     }
     cur_x - start_x
 }
@@ -770,12 +772,13 @@ pub fn draw_char_arial_9px(buf: &mut MatrixBuffer, c: char, x: i32, y: i32, colo
 
 pub fn text_width_arial_9px(s: &str) -> i32 {
     let mut w = 0;
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
-        w += char_width_arial_9px(c);
-        if i < chars.len() - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             w += 1; // 1px inter-character spacing
         }
+        first = false;
+        w += char_width_arial_9px(c);
     }
     w
 }
@@ -788,13 +791,13 @@ pub fn draw_text_arial_9px(
     color: Rgb888,
 ) -> i32 {
     let mut cur_x = start_x;
-    let char_count = s.chars().count();
-    for (i, c) in s.chars().enumerate() {
-        let cw = draw_char_arial_9px(buf, c, cur_x, y, color);
-        cur_x += cw;
-        if i < char_count - 1 {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
             cur_x += 1;
         }
+        first = false;
+        cur_x += draw_char_arial_9px(buf, c, cur_x, y, color);
     }
     cur_x - start_x
 }
@@ -913,8 +916,12 @@ pub fn draw_temperature_11px(
     color: Rgb888,
 ) -> i32 {
     let mut cur_x = start_x;
-    let char_count = s.chars().count();
-    for (i, c) in s.chars().enumerate() {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
+            cur_x += 1; // 1px inter-character spacing
+        }
+        first = false;
         if let Some((w, rows)) = glyph_bits_temp_11px(c) {
             for row in 0..11 {
                 let row_bits = rows[row as usize];
@@ -929,24 +936,22 @@ pub fn draw_temperature_11px(
         } else {
             cur_x += draw_char_2x(buf, c, cur_x, y + 1, color);
         }
-        if i < char_count - 1 {
-            cur_x += 1; // 1px inter-character spacing
-        }
     }
     cur_x - start_x
 }
 
 pub fn text_width_temp_11px(s: &str) -> i32 {
     let mut w = 0;
-    let chars: Vec<char> = s.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
+    let mut first = true;
+    for c in s.chars() {
+        if !first {
+            w += 1;
+        }
+        first = false;
         if let Some((cw, _)) = glyph_bits_temp_11px(c) {
             w += cw;
         } else {
             w += char_width_2x(c);
-        }
-        if i < chars.len() - 1 {
-            w += 1;
         }
     }
     w
@@ -1057,21 +1062,27 @@ pub fn draw_time_large(
     color: Rgb888,
 ) {
     let mut total_w = 0;
-    let chars: Vec<char> = time_str.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
+    let mut first = true;
+    for c in time_str.chars() {
+        if !first {
+            total_w += 2;
+        }
+        first = false;
         let cw = if let Some((w, _)) = glyph_bits_large_digit(c) {
             w
         } else {
             3
         };
         total_w += cw;
-        if i < chars.len() - 1 {
-            total_w += 2;
-        }
     }
 
     let mut cur_x = center_x - (total_w / 2);
-    for (i, &c) in chars.iter().enumerate() {
+    let mut first = true;
+    for c in time_str.chars() {
+        if !first {
+            cur_x += 2;
+        }
+        first = false;
         if c == ':' && !colon_blink {
             cur_x += 3;
         } else if let Some((w, rows)) = glyph_bits_large_digit(c) {
@@ -1087,9 +1098,6 @@ pub fn draw_time_large(
             cur_x += w;
         } else {
             cur_x += 3;
-        }
-        if i < chars.len() - 1 {
-            cur_x += 2;
         }
     }
 }

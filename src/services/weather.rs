@@ -6,9 +6,16 @@ use std::time::{Duration, Instant};
 use super::geo::GeoLocation;
 use super::http::http_get;
 
-/// 1-minute in-memory cache for weather data
-static WEATHER_CACHE: Mutex<Option<(Instant, WeatherData)>> = Mutex::new(None);
+/// 1-minute in-memory cache for weather data (keyed by coordinates)
+static WEATHER_CACHE: Mutex<Option<(Instant, f64, f64, WeatherData)>> = Mutex::new(None);
 pub const WEATHER_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Invalidates the in-memory weather cache (e.g. when location settings change).
+pub fn invalidate_weather_cache() {
+    if let Ok(mut guard) = WEATHER_CACHE.lock() {
+        *guard = None;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeatherCondition {
@@ -119,7 +126,7 @@ impl WeatherData {
 
         Self {
             hourly,
-            utc_offset_seconds: 3600, // BST (+1h) default
+            utc_offset_seconds: 0, // UTC baseline before live forecast fetch
         }
     }
 }
@@ -144,7 +151,7 @@ struct OpenMeteoResponse {
 
 fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     let url = format!(
-        "http://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&wind_speed_unit=mph&forecast_days=3&timezone=auto",
+        "http://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&wind_speed_unit=mph&forecast_days=2&timezone=auto",
         loc.lat,
         loc.lon
     );
@@ -194,13 +201,29 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
             .and_then(|s| s.split('T').next())
             .unwrap_or("")
             .to_string();
+        let mut tomorrow_date: Option<String> = None;
 
         for i in 0..count {
             let t_str = &hourly.time[i];
-            let is_tomorrow = if !first_date.is_empty() {
-                !t_str.starts_with(&first_date)
+            let date_part = t_str.split('T').next().unwrap_or("");
+            let is_tomorrow = if !first_date.is_empty() && !date_part.is_empty() {
+                if date_part == first_date {
+                    false
+                } else {
+                    let tom = tomorrow_date.get_or_insert_with(|| date_part.to_string());
+                    if date_part == tom.as_str() {
+                        true
+                    } else {
+                        // Ignore Day 3+ entries so they never pollute tomorrow's summary
+                        continue;
+                    }
+                }
+            } else if i < 24 {
+                false
+            } else if i < 48 {
+                true
             } else {
-                i >= 24
+                continue;
             };
 
             let hour = if let Some(idx) = t_str.find('T') {
@@ -246,11 +269,12 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
 }
 
 pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
-    // 1. Check in-memory cache: return cached forecast if fetched within the last 1 minute
+    // 1. Check in-memory cache: return cached forecast if fetched within the last 1 minute for the same coordinates
     if let Ok(guard) = WEATHER_CACHE.lock() {
-        if let Some((fetched_at, ref cached)) = *guard {
+        if let Some((fetched_at, cached_lat, cached_lon, ref cached)) = *guard {
+            let same_loc = (cached_lat - loc.lat).abs() < 1e-4 && (cached_lon - loc.lon).abs() < 1e-4;
             let elapsed = fetched_at.elapsed();
-            if elapsed < WEATHER_CACHE_TTL {
+            if same_loc && elapsed < WEATHER_CACHE_TTL {
                 info!(
                     "Using cached weather data ({:?} old, next remote fetch in {:?})",
                     elapsed,
@@ -280,9 +304,9 @@ pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     // 3. Fetch fresh forecast: Open-Meteo
     let data = fetch_weather_open_meteo(loc)?;
 
-    // 3. Cache freshly fetched data for 1 minute
+    // 4. Cache freshly fetched data for 1 minute
     if let Ok(mut guard) = WEATHER_CACHE.lock() {
-        *guard = Some((Instant::now(), data.clone()));
+        *guard = Some((Instant::now(), loc.lat, loc.lon, data.clone()));
     }
 
     Ok(data)

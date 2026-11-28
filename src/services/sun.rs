@@ -157,10 +157,20 @@ pub fn calculate_sunrise_sunset(lat_deg: f64, lon_deg: f64, epoch_sec: i64) -> O
     Some((sunrise_utc_min, sunset_utc_min))
 }
 
+fn format_sun_event_time(event_epoch: i64, now_epoch: i64, utc_offset_seconds: i32) -> String {
+    let remaining_secs = event_epoch - now_epoch;
+    if remaining_secs > 0 && remaining_secs < 3600 {
+        let mins = ((remaining_secs + 59) / 60).clamp(1, 59);
+        return format!("{} min", mins);
+    }
+    let local_sec = (event_epoch + utc_offset_seconds as i64).rem_euclid(86400);
+    format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60)
+}
+
 /// Finds the next upcoming sun event (sunrise or sunset):
-/// - If current time < today's sunrise: returns (true, today's sunrise "HH:MM")
-/// - If current time < today's sunset: returns (false, today's sunset "HH:MM")
-/// - Otherwise: returns (true, tomorrow's sunrise "HH:MM")
+/// - If current time < today's sunrise: returns (true, today's sunrise "HH:MM" or "N min" if < 1h)
+/// - If current time < today's sunset: returns (false, today's sunset "HH:MM" or "N min" if < 1h)
+/// - Otherwise: returns (true, tomorrow's sunrise "HH:MM" or "N min" if < 1h)
 pub fn get_next_sun_event(
     lat_deg: f64,
     lon_deg: f64,
@@ -183,17 +193,15 @@ pub fn get_next_sun_event(
 
         if epoch_sec < rise_epoch {
             // Next event is today's sunrise
-            let local_sec = (rise_epoch + utc_offset_seconds as i64).rem_euclid(86400);
             return (
                 true,
-                format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+                format_sun_event_time(rise_epoch, epoch_sec, utc_offset_seconds),
             );
         } else if epoch_sec < set_epoch {
             // Next event is today's sunset
-            let local_sec = (set_epoch + utc_offset_seconds as i64).rem_euclid(86400);
             return (
                 false,
-                format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+                format_sun_event_time(set_epoch, epoch_sec, utc_offset_seconds),
             );
         }
     }
@@ -203,10 +211,9 @@ pub fn get_next_sun_event(
     let noon_tom = utc_day_start_tom + 43200;
     if let Some((rise_min_tom, _)) = calculate_sunrise_sunset(lat_deg, lon_deg, noon_tom) {
         let rise_epoch_tom = utc_day_start_tom + (rise_min_tom * 60.0).round() as i64;
-        let local_sec = (rise_epoch_tom + utc_offset_seconds as i64).rem_euclid(86400);
         return (
             true,
-            format!("{:02}:{:02}", local_sec / 3600, (local_sec % 3600) / 60),
+            format_sun_event_time(rise_epoch_tom, epoch_sec, utc_offset_seconds),
         );
     }
 
@@ -270,5 +277,31 @@ mod tests {
         let evening = 1792522800;
         let (is_sunrise_eve, _) = get_next_sun_event(london_lat, london_lon, evening, utc_offset);
         assert!(is_sunrise_eve);
+    }
+
+    #[test]
+    fn test_next_sun_event_within_one_hour_shows_minutes() {
+        let london_lat = 51.5074;
+        let london_lon = -0.1278;
+        let utc_offset = 3600; // BST (+1h)
+
+        // Compute exact sunset on 2026-10-20 BST (midday = 1792494000)
+        let midday = 1792494000i64;
+        let local_epoch = midday + utc_offset as i64;
+        let utc_day_start = (local_epoch - local_epoch.rem_euclid(86400)) - utc_offset as i64;
+        let (_, set_min) = calculate_sunrise_sunset(london_lat, london_lon, utc_day_start + 43200).unwrap();
+        let set_epoch = utc_day_start + (set_min * 60.0).round() as i64;
+
+        // 49 minutes before sunset -> "49 min"
+        let (is_sunrise_49m, label_49m) =
+            get_next_sun_event(london_lat, london_lon, set_epoch - 49 * 60, utc_offset);
+        assert!(!is_sunrise_49m);
+        assert_eq!(label_49m, "49 min");
+
+        // 90 minutes before sunset -> "HH:MM"
+        let (is_sunrise_90m, label_90m) =
+            get_next_sun_event(london_lat, london_lon, set_epoch - 90 * 60, utc_offset);
+        assert!(!is_sunrise_90m);
+        assert!(label_90m.contains(':'));
     }
 }

@@ -12,6 +12,8 @@ use serde::Serialize;
 
 use crate::config::*;
 use crate::services::config_store::{ConfigStore, StationConfig};
+use crate::services::geo::{resolve_location, GeoLocation};
+use crate::services::network_controller::NetworkActivityController;
 use crate::web::dns::DnsCaptiveServer;
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,8 +38,28 @@ pub struct WifiManager {
     wifi: Arc<Mutex<BlockingWifi<EspWifi<'static>>>>,
     status: Arc<Mutex<WifiStatus>>,
     config_store: Arc<Mutex<ConfigStore>>,
+    location: Arc<Mutex<GeoLocation>>,
+    network_controller: Arc<Mutex<Option<NetworkActivityController>>>,
     dns_server: Arc<Mutex<Option<DnsCaptiveServer>>>,
     _sys_loop: EspSystemEventLoop,
+}
+
+fn is_sta_associated() -> bool {
+    unsafe {
+        let mut ap_info: esp_idf_sys::wifi_ap_record_t = core::mem::zeroed();
+        esp_idf_sys::esp_wifi_sta_get_ap_info(&mut ap_info) == esp_idf_sys::ESP_OK
+    }
+}
+
+fn set_wifi_power_save(ap_active: bool) {
+    let ps = if ap_active {
+        esp_idf_sys::wifi_ps_type_t_WIFI_PS_NONE
+    } else {
+        esp_idf_sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM
+    };
+    unsafe {
+        let _ = esp_idf_sys::esp_wifi_set_ps(ps);
+    }
 }
 
 impl WifiManager {
@@ -51,7 +73,10 @@ impl WifiManager {
         let mut wifi = BlockingWifi::wrap(esp_wifi, sys_loop.clone())?;
 
         let initial_cfg = config_store.load();
+        let initial_loc = resolve_location(initial_cfg.as_ref());
         let config_store = Arc::new(Mutex::new(config_store));
+        let location = Arc::new(Mutex::new(initial_loc));
+        let network_controller = Arc::new(Mutex::new(None));
 
         let status = Arc::new(Mutex::new(WifiStatus {
             is_connected: false,
@@ -158,10 +183,8 @@ impl WifiManager {
             }
         }
 
-        // Configure stable Wi-Fi power mode
-        unsafe {
-            let _ = esp_idf_sys::esp_wifi_set_ps(esp_idf_sys::wifi_ps_type_t_WIFI_PS_NONE);
-        }
+        // Configure Wi-Fi power mode: NONE when SoftAP is active, MIN_MODEM in pure STA mode
+        set_wifi_power_save(!connected);
 
         let wifi_arc = Arc::new(Mutex::new(wifi));
 
@@ -176,51 +199,120 @@ impl WifiManager {
             .stack_size(8192)
             .spawn(move || {
                 let mut retry_counter: u32 = 0;
+                let mut disconnect_streak: u32 = 0;
+                let mut failed_reconnects: u32 = 0;
                 loop {
                     std::thread::sleep(Duration::from_secs(3));
 
-                    let (is_conn, has_cfg) = {
+                    let (mut is_conn, has_cfg, mut is_ap) = {
                         let st = status_bg.lock().unwrap();
-                        (st.is_connected, st.configured_ssid.is_some())
+                        (st.is_connected, st.configured_ssid.is_some(), st.is_ap_active)
                     };
+
+                    if is_conn {
+                        if is_sta_associated() {
+                            disconnect_streak = 0;
+                            failed_reconnects = 0;
+                        } else {
+                            disconnect_streak += 1;
+                            if disconnect_streak >= 2 {
+                                warn!("⚠️ Wi-Fi STA association lost; marking disconnected and scheduling reconnect");
+                                {
+                                    let mut st = status_bg.lock().unwrap();
+                                    st.is_connected = false;
+                                    st.sta_ip = None;
+                                }
+                                is_conn = false;
+                                retry_counter = 3; // Trigger reconnect on next cycle
+                            }
+                        }
+                    }
 
                     if !is_conn && has_cfg {
                         retry_counter += 1;
-                        // Retry STA connect every 12 seconds in Mixed mode
+                        // Retry STA connect every 12 seconds
                         if retry_counter % 4 == 0 {
                             info!("📡 Background reconnect attempt to configured Wi-Fi...");
-                            let mut w = wifi_bg.lock().unwrap();
-                            if w.connect().is_ok() && w.wait_netif_up().is_ok() {
-                                if let Ok(ip_info) = w.wifi().sta_netif().get_ip_info() {
-                                    let ip_str = ip_info.ip.to_string();
-                                    info!("🎉 Reconnected to Wi-Fi! Assigned IP: {}", ip_str);
+                            let reconnected_ip = {
+                                let mut w = wifi_bg.lock().unwrap();
+                                if w.connect().is_ok() && w.wait_netif_up().is_ok() {
+                                    w.wifi()
+                                        .sta_netif()
+                                        .get_ip_info()
+                                        .ok()
+                                        .map(|ip_info| ip_info.ip.to_string())
+                                } else {
+                                    None
+                                }
+                            };
 
-                                    // Switch to pure Client mode (disable SoftAP)
+                            if let Some(ip_str) = reconnected_ip {
+                                info!("🎉 Reconnected to Wi-Fi! Assigned IP: {}", ip_str);
+
+                                // Switch to pure Client mode (disable SoftAP) if AP was active
+                                let cur_cfg = config_store_bg.lock().unwrap().load();
+                                if let Some(c) = cur_cfg {
+                                    let client_cfg = ClientConfiguration {
+                                        ssid: c.wifi_ssid.as_str().try_into().unwrap_or_default(),
+                                        password: c.wifi_pass.as_str().try_into().unwrap_or_default(),
+                                        auth_method: AuthMethod::None,
+                                        ..Default::default()
+                                    };
+                                    let mut w = wifi_bg.lock().unwrap();
+                                    let _ = w.set_configuration(&Configuration::Client(client_cfg));
+                                }
+
+                                // Stop Captive DNS
+                                if let Some(dns) = dns_bg.lock().unwrap().take() {
+                                    dns.stop();
+                                }
+
+                                let mut st = status_bg.lock().unwrap();
+                                st.is_connected = true;
+                                st.is_ap_active = false;
+                                st.sta_ip = Some(ip_str);
+                                set_wifi_power_save(false);
+                                retry_counter = 0;
+                                disconnect_streak = 0;
+                                failed_reconnects = 0;
+                            } else {
+                                failed_reconnects += 1;
+                                if failed_reconnects >= 3 && !is_ap {
+                                    warn!("Wi-Fi reconnect failed 3 times; enabling fallback SoftAP in Mixed mode");
                                     let cur_cfg = config_store_bg.lock().unwrap().load();
                                     if let Some(c) = cur_cfg {
+                                        let ap_cfg = AccessPointConfiguration {
+                                            ssid: AP_SSID.try_into().unwrap_or_default(),
+                                            password: AP_PASS.try_into().unwrap_or_default(),
+                                            auth_method: AuthMethod::WPA2Personal,
+                                            channel: 6,
+                                            max_connections: 4,
+                                            ..Default::default()
+                                        };
                                         let client_cfg = ClientConfiguration {
                                             ssid: c.wifi_ssid.as_str().try_into().unwrap_or_default(),
                                             password: c.wifi_pass.as_str().try_into().unwrap_or_default(),
                                             auth_method: AuthMethod::None,
                                             ..Default::default()
                                         };
-                                        let _ = w.set_configuration(&Configuration::Client(client_cfg));
+                                        let mut w = wifi_bg.lock().unwrap();
+                                        let _ = w.set_configuration(&Configuration::Mixed(client_cfg, ap_cfg));
                                     }
-
-                                    // Stop Captive DNS
-                                    if let Some(dns) = dns_bg.lock().unwrap().take() {
-                                        dns.stop();
+                                    let target_ip: std::net::Ipv4Addr = AP_IP.parse().unwrap_or(std::net::Ipv4Addr::new(192, 168, 71, 1));
+                                    let mut dns_guard = dns_bg.lock().unwrap();
+                                    if dns_guard.is_none() {
+                                        if let Ok(dns) = DnsCaptiveServer::start(target_ip) {
+                                            *dns_guard = Some(dns);
+                                        }
                                     }
-
-                                    let mut st = status_bg.lock().unwrap();
-                                    st.is_connected = true;
-                                    st.is_ap_active = false;
-                                    st.sta_ip = Some(ip_str);
-                                    retry_counter = 0;
+                                    set_wifi_power_save(true);
+                                    status_bg.lock().unwrap().is_ap_active = true;
+                                    is_ap = true;
                                 }
                             }
                         }
                     }
+                    let _ = is_ap;
                 }
             })?;
 
@@ -228,9 +320,19 @@ impl WifiManager {
             wifi: wifi_arc,
             status,
             config_store,
+            location,
+            network_controller,
             dns_server,
             _sys_loop: sys_loop,
         })
+    }
+
+    pub fn location(&self) -> GeoLocation {
+        self.location.lock().unwrap().clone()
+    }
+
+    pub fn set_network_controller(&self, controller: NetworkActivityController) {
+        *self.network_controller.lock().unwrap() = Some(controller);
     }
 
     pub fn status(&self) -> WifiStatus {
@@ -303,6 +405,7 @@ impl WifiManager {
         let mut wifi = self.wifi.lock().unwrap();
 
         // Use Mixed mode so the user's connection to SoftAP is not terminated
+        set_wifi_power_save(true);
         if let Err(e) = wifi.set_configuration(&Configuration::Mixed(client_config.clone(), ap_config)) {
             return Err(format!("Failed to set Wi-Fi configuration: {:?}", e));
         }
@@ -325,6 +428,18 @@ impl WifiManager {
         // Save new configuration to NVS
         if let Err(e) = self.config_store.lock().unwrap().save(new_cfg) {
             warn!("Failed to persist new config to NVS: {:?}", e);
+        }
+
+        // Apply live geolocation & invalidate weather cache immediately without requiring reboot
+        let new_loc = new_cfg.resolved_location();
+        info!(
+            "📍 Updated live location to {} ({:.4}, {:.4}), Timezone: {}",
+            new_loc.city, new_loc.lat, new_loc.lon, new_loc.timezone
+        );
+        *self.location.lock().unwrap() = new_loc;
+        crate::services::invalidate_weather_cache();
+        if let Some(ctrl) = self.network_controller.lock().unwrap().as_ref() {
+            ctrl.restart_network();
         }
 
         // Update status
@@ -355,6 +470,7 @@ impl WifiManager {
 
                 let mut st = status_clone.lock().unwrap();
                 st.is_ap_active = false;
+                set_wifi_power_save(false);
                 info!("SoftAP disabled. Pure STA mode active.");
             })
             .map_err(|e| format!("Failed to spawn teardown thread: {:?}", e))?;
@@ -371,6 +487,7 @@ impl WifiManager {
         st.is_connected = false;
         st.is_ap_active = true;
         st.sta_ip = None;
+        set_wifi_power_save(true);
 
         let ap_config = AccessPointConfiguration {
             ssid: AP_SSID.try_into().unwrap_or_default(),
