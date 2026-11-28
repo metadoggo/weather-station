@@ -54,6 +54,7 @@ just flash /dev/cu.usbmodem1101
 ### Runtime iPixel Dimension Detection & Adaptive Styling
 
 Once booted, the firmware connects to the iPixel matrix via BLE Central and queries the display matrix resolution (CMD `0x8001`):
+
 - **96×32 Matrix**: Automatically activates 2-panel rotation with real-time clock, animated weather icons, and hourly forecast charts.
 - **64×20 Matrix**: Automatically activates 4-screen rotation with compact current info, 2-slot timeline (NOW vs NEXT), tomorrow's school day summary, and weather summary.
 
@@ -75,6 +76,7 @@ Wi-Fi credentials and geolocation details are configured dynamically via a capti
    - If Wi-Fi is ever lost, the device automatically reverts to `Configuration::Mixed`, keeps retrying connection in the background, and re-enables the SoftAP and on-display setup credentials.
 
 Hardware & BLE defaults can still be fine-tuned in [src/config.rs](src/config.rs):
+
 - `AP_SSID` & `AP_PASS`: SoftAP fallback credentials.
 - `BLE_TARGET_NAME_PREFIX`: Default prefix is `"LED_BLE_"`.
 - `BLE_TARGET_ADDR_OVERRIDE`: Optional specific MAC address (leave empty to scan and connect automatically).

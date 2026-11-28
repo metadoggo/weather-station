@@ -24,11 +24,6 @@ pub enum BleCommand {
         height: usize,
     },
     FramePng(Vec<u8>),
-    SendText {
-        segments: Vec<TextSegment>,
-        speed: u8,
-        matrix_height: usize,
-    },
     SetPower(bool),
     SetBrightness(u8),
     SetDiyMode(bool),
@@ -447,54 +442,6 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         make_diy_mode_cmd(m)
                     }
                     BleCommand::FramePng(png) => make_write_png_packet(&png, BUFFER_DIY_LIVE),
-                    BleCommand::SendText {
-                        segments,
-                        speed,
-                        matrix_height,
-                    } => {
-                        diy_mode_active = false;
-                        let windows = make_send_text_segments_packets(&segments, speed, matrix_height);
-                        if windows.is_empty() {
-                            continue;
-                        }
-                        info!(
-                            "📜 BLE executing: SendText ({} segments, speed={}, h={}, windows={})",
-                            segments.len(),
-                            speed,
-                            matrix_height,
-                            windows.len()
-                        );
-                        for (w_idx, pkt) in windows.iter().enumerate() {
-                            for chunk in pkt.chunks(chunk_size) {
-                                let mut retries = 0;
-                                loop {
-                                    match write_char.write_value(chunk, false).await {
-                                        Ok(_) => break,
-                                        Err(e) => {
-                                            retries += 1;
-                                            if retries > 5 {
-                                                anyhow::bail!(
-                                                    "Failed to write SendText GATT chunk after 5 retries: {:?}",
-                                                    e
-                                                );
-                                            }
-                                            esp_idf_svc::hal::delay::FreeRtos::delay_ms(5);
-                                        }
-                                    }
-                                }
-                                if BLE_CHUNK_DELAY_MS > 0 {
-                                    esp_idf_svc::hal::delay::FreeRtos::delay_ms(
-                                        BLE_CHUNK_DELAY_MS as u32,
-                                    );
-                                }
-                            }
-                            if w_idx + 1 < windows.len() {
-                                esp_idf_svc::hal::delay::FreeRtos::delay_ms(120);
-                            }
-                        }
-                        stats.frames_sent.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
                     BleCommand::FrameRgb { rgb, width, height } => {
                         // Ensure DIY mode is enabled once (do NOT clear on every frame)
                         if !diy_mode_active {

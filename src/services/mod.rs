@@ -9,10 +9,7 @@ pub mod sun;
 pub mod weather;
 pub mod config_store;
 
-pub use backend::{
-    message_display_duration_secs, ActiveMessage, BackendSyncService, DisplayAction,
-    DisplayPhaseController, PresenceSnapshot,
-};
+pub use backend::{BackendSyncService, PresenceSnapshot};
 pub use backoff::ExponentialBackoff;
 pub use config_store::{BackendConfig, ConfigStore, StationConfig};
 pub use geo::{resolve_location, GeoLocation};

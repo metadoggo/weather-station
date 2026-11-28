@@ -10,11 +10,14 @@ use esp_idf_hal::units::Hertz;
 use log::*;
 
 use crate::config::{
-    RADAR_GATE0_MIN_ENERGY, RADAR_MAX_DISTANCE_CM, RADAR_MIN_DISTANCE_CM, RADAR_MIN_ENERGY,
+    RADAR_GATE0_MIN_ENERGY, RADAR_GATE1_MIN_ENERGY, RADAR_GATE_WIDTH_CM, RADAR_MAX_DISTANCE_CM,
+    RADAR_MAX_GATE, RADAR_MIN_DISTANCE_CM, RADAR_MIN_ENERGY,
 };
 
 pub const REPORT_HEADER: [u8; 4] = [0xF4, 0xF3, 0xF2, 0xF1];
 pub const REPORT_FOOTER: [u8; 4] = [0xF8, 0xF7, 0xF6, 0xF5];
+pub const CMD_HEADER: [u8; 4] = [0xFD, 0xFC, 0xFB, 0xFA];
+pub const CMD_FOOTER: [u8; 4] = [0x04, 0x03, 0x02, 0x01];
 
 // Commands to configure LD2420 into binary energy reporting mode
 pub const CMD_ENABLE_CONF: [u8; 14] = [
@@ -27,24 +30,117 @@ pub const CMD_SET_ENERGY_MODE: [u8; 18] = [
 pub const CMD_DISABLE_CONF: [u8; 12] = [
     0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xFE, 0x00, 0x04, 0x03, 0x02, 0x01,
 ];
+/// Software restart / reboot module (0x0068) to recover from wedged DSP state after ESP32 soft-reboot
+pub const CMD_RESTART: [u8; 12] = [
+    0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0x68, 0x00, 0x04, 0x03, 0x02, 0x01,
+];
 /// Configures hardware gate limits for a 5m room:
 /// Min Gate = 1 (~75cm, rejects antenna crosstalk), Max Gate = 6 (~525cm, 5m room boundary), Timeout = 15s
 pub const CMD_SET_GATE_LIMITS_5M: [u8; 30] = [
-    0xFD, 0xFC, 0xFB, 0xFA, 0x14, 0x00, 0x07, 0x00, // Header (4) + Len 20 (2) + Cmd 0x0007 (2)
-    0x00, 0x00, 0x01, 0x00, 0x00, 0x00,             // Reg 0 (Min Gate): 1 (~75cm)
-    0x01, 0x00, 0x06, 0x00, 0x00, 0x00,             // Reg 1 (Max Gate): 6 (~525cm, 5m room limit)
-    0x04, 0x00, 0x0F, 0x00, 0x00, 0x00,             // Reg 4 (Timeout): 15 seconds
-    0x04, 0x03, 0x02, 0x01,                         // Footer (4)
+    0xFD, 0xFC, 0xFB, 0xFA, 0x14, 0x00, 0x07,
+    0x00, // Header (4) + Len 20 (2) + Cmd 0x0007 (2)
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // Reg 0 (Min Gate): 1 (~75cm)
+    0x01, 0x00, 0x06, 0x00, 0x00, 0x00, // Reg 1 (Max Gate): 6 (~525cm, 5m room limit)
+    0x04, 0x00, 0x0F, 0x00, 0x00, 0x00, // Reg 4 (Timeout): 15 seconds
+    0x04, 0x03, 0x02, 0x01, // Footer (4)
 ];
 
-fn send_ld2420_config(uart: &UartDriver<'_>) {
-    let _ = uart.write(&CMD_ENABLE_CONF);
-    FreeRtos::delay_ms(50);
-    let _ = uart.write(&CMD_SET_ENERGY_MODE);
-    FreeRtos::delay_ms(50);
-    let _ = uart.write(&CMD_SET_GATE_LIMITS_5M);
-    FreeRtos::delay_ms(50);
-    let _ = uart.write(&CMD_DISABLE_CONF);
+/// Sends a single LD2420 command and reads its ACK frame (up to 500ms) so commands are paced
+/// properly and any error status codes are surfaced in logs instead of polluting the stream buffer.
+/// DISABLE_CONF in particular can take >150ms because the module persists settings to flash.
+fn send_cmd_and_read_ack(uart: &UartDriver<'_>, label: &str, cmd: &[u8]) -> Option<u16> {
+    let _ = uart.write(cmd);
+    let mut buf = [0u8; 128];
+    let mut len = 0usize;
+    let deadline = Instant::now() + Duration::from_millis(500);
+
+    while Instant::now() < deadline {
+        if len == buf.len() {
+            // Drop stale stream bytes but keep a tail in case a header straddles the boundary
+            buf.copy_within(len - 16..len, 0);
+            len = 16;
+        }
+        let mut tmp = [0u8; 32];
+        // `read` timeout is in FreeRTOS ticks (100Hz => 2 ticks = 20ms)
+        match uart.read(&mut tmp, 2) {
+            Ok(n) if n > 0 => {
+                let copy_len = n.min(buf.len() - len);
+                buf[len..len + copy_len].copy_from_slice(&tmp[..copy_len]);
+                len += copy_len;
+
+                if let Some(hpos) = buf[..len].windows(4).position(|w| w == CMD_HEADER) {
+                    if len >= hpos + 6 {
+                        let plen = u16::from_le_bytes([buf[hpos + 4], buf[hpos + 5]]) as usize;
+                        let frame_end = hpos + 6 + plen + 4;
+                        if plen >= 4
+                            && frame_end <= len
+                            && &buf[hpos + 6 + plen..frame_end] == CMD_FOOTER
+                        {
+                            let ack_cmd = u16::from_le_bytes([buf[hpos + 6], buf[hpos + 7]]);
+                            let status = u16::from_le_bytes([buf[hpos + 8], buf[hpos + 9]]);
+                            if status == 0 {
+                                info!("📡 [LD2420 CMD] {} ACK OK (cmd=0x{:04x})", label, ack_cmd);
+                            } else {
+                                warn!(
+                                    "⚠️ [LD2420 CMD] {} ACK ERROR (cmd=0x{:04x}, status=0x{:04x})",
+                                    label, ack_cmd, status
+                                );
+                            }
+                            return Some(status);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    warn!(
+        "⚠️ [LD2420 CMD] {} timed out waiting for ACK ({} raw bytes)",
+        label, len
+    );
+    None
+}
+
+/// Applies energy-mode + gate-limit configuration. Returns true only if every command was ACKed OK.
+fn send_ld2420_config(uart: &UartDriver<'_>) -> bool {
+    let _ = uart.clear_rx();
+    let steps: [(&str, &[u8]); 4] = [
+        ("ENABLE_CONF", &CMD_ENABLE_CONF),
+        ("SET_ENERGY_MODE", &CMD_SET_ENERGY_MODE),
+        ("SET_GATE_LIMITS_5M", &CMD_SET_GATE_LIMITS_5M),
+        ("DISABLE_CONF", &CMD_DISABLE_CONF),
+    ];
+    let mut ok = true;
+    for (label, cmd) in steps {
+        ok &= send_cmd_and_read_ack(uart, label, cmd) == Some(0);
+    }
+    ok
+}
+
+/// Configures the LD2420, retrying (with a module restart as last resort) until energy mode is confirmed.
+fn configure_ld2420_with_retry(uart: &UartDriver<'_>) {
+    for attempt in 1..=3 {
+        if send_ld2420_config(uart) {
+            return;
+        }
+        warn!(
+            "⚠️ [LD2420 CMD] Configuration attempt {} incomplete; retrying...",
+            attempt
+        );
+        FreeRtos::delay_ms(200);
+    }
+    restart_and_configure_ld2420(uart);
+}
+
+fn restart_and_configure_ld2420(uart: &UartDriver<'_>) {
+    let _ = uart.clear_rx();
+    send_cmd_and_read_ack(uart, "ENABLE_CONF", &CMD_ENABLE_CONF);
+    // LD2420 reboots immediately on 0x0068 and typically does not send an ACK
+    let _ = uart.write(&CMD_RESTART);
+    info!("📡 [LD2420 CMD] Sent RESTART (0x0068); waiting for radar reboot...");
+    FreeRtos::delay_ms(600);
+    let _ = send_ld2420_config(uart);
 }
 
 #[derive(Clone)]
@@ -116,7 +212,7 @@ impl RadarService {
 
                 // Attempt to send configuration command to ensure LD2420 is streaming binary frames with 5m room limits
                 FreeRtos::delay_ms(200);
-                send_ld2420_config(&uart);
+                configure_ld2420_with_retry(&uart);
 
                 let mut ring_buf = [0u8; 512];
                 let mut ring_len = 0usize;
@@ -141,7 +237,8 @@ impl RadarService {
                 loop {
                     let mut temp = [0u8; 128];
                     let mut read_err = false;
-                    match uart.read(&mut temp, 50) {
+                    // `read` timeout is in FreeRTOS ticks (100Hz => 5 ticks = 50ms)
+                    match uart.read(&mut temp, 5) {
                         Ok(n) if n > 0 => {
                             has_received_data.store(true, Ordering::Relaxed);
                             if ring_len + n <= ring_buf.len() {
@@ -276,7 +373,6 @@ impl RadarService {
 
                             if !payload.is_empty() {
                                 let target_state = payload[0];
-                                let mut dist = 0u16;
 
                                 if target_state == 0 {
                                     // Clear rolling energy & distance state when room is empty
@@ -300,38 +396,39 @@ impl RadarService {
                                         info!("🎯 [LD2420 UART] Target: NONE (empty room)");
                                     }
                                 } else {
-                                    if payload.len() >= 3 {
-                                        dist = u16::from_le_bytes([payload[1], payload[2]]);
-                                        target_distance_cm.store(dist, Ordering::Relaxed);
-                                    }
+                                    let dist = if payload.len() >= 3 {
+                                        u16::from_le_bytes([payload[1], payload[2]])
+                                    } else {
+                                        0
+                                    };
 
                                     // Decode 16 distance gate energies (each uint16 LE).
-                                    // Gate resolution is ~75cm per gate:
-                                    // Gate 0: 0..75cm, Gate 1: 75..150cm, Gate 2: 150..225cm, etc.
+                                    // LD2420 gates are ~70cm wide and the module reports the gate centre
+                                    // (Gate 0 -> 35cm, Gate 1 -> 105cm, ...).
                                     let mut gate_energies = [0u16; 16];
-                                    let mut max_energy = 0u16;
-                                    for i in 0..16 {
+                                    for (i, g) in gate_energies.iter_mut().enumerate() {
                                         let offset = 3 + i * 2;
                                         if payload.len() >= offset + 2 {
-                                            let e = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
-                                            gate_energies[i] = e;
-                                            if e > max_energy {
-                                                max_energy = e;
-                                            }
+                                            *g = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
                                         }
                                     }
 
-                                    let target_gate = ((dist as usize) / 75).min(15);
+                                    let target_gate = ((dist as usize) / (RADAR_GATE_WIDTH_CM as usize)).min(15);
 
-                                    // 3-Gate Windowing: evaluate target gate along with adjacent gates (g-1, g, g+1)
-                                    // to prevent dropouts when a person sits near a gate boundary (straddling).
-                                    let prev_gate_energy = if target_gate > 0 { gate_energies[target_gate - 1] } else { 0 };
-                                    let curr_gate_energy = gate_energies[target_gate];
-                                    let next_gate_energy = if target_gate < 15 { gate_energies[target_gate + 1] } else { 0 };
+                                    // Evaluate a local gate window without letting high near-field noise
+                                    // floors (Gate 0 ~26k, Gate 1 ~6.5k) bleed into farther gates.
+                                    let window_energy = match target_gate {
+                                        0 => gate_energies[0].max(gate_energies[1]),
+                                        1 => gate_energies[1].max(gate_energies[2]),
+                                        g => {
+                                            let prev = if g > 2 { gate_energies[g - 1] } else { 0 };
+                                            let next = if g < 15 { gate_energies[g + 1] } else { 0 };
+                                            prev.max(gate_energies[g]).max(next)
+                                        }
+                                    };
 
-                                    let window_energy = prev_gate_energy.max(curr_gate_energy).max(next_gate_energy);
-
-                                    // Update 500ms rolling average window (5 frames @ 10Hz)
+                                    // Update 500ms rolling average window (5 frames @ 10Hz) to smooth
+                                    // single-frame multipath / phase-cancellation dips.
                                     energy_history[energy_idx] = window_energy;
                                     energy_idx = (energy_idx + 1) % 5;
                                     if energy_count < 5 {
@@ -342,27 +439,21 @@ impl RadarService {
                                         .map(|&e| e as u32)
                                         .sum::<u32>()
                                         / (energy_count as u32)) as u16;
-
                                     target_energy.store(avg_energy, Ordering::Relaxed);
 
-                                    // 5m Room Cutoff: Gate 6 corresponds to ~4.5m - 5.25m.
-                                    // Gates > 6 (5.25m - 12m) are outside the room (e.g. through drywall or doors).
-                                    const MAX_ROOM_GATE: usize = 6;
+                                    let in_range = target_gate <= RADAR_MAX_GATE
+                                        && (RADAR_MAX_DISTANCE_CM == 0 || dist <= RADAR_MAX_DISTANCE_CM)
+                                        && (RADAR_MIN_DISTANCE_CM == 0 || dist >= RADAR_MIN_DISTANCE_CM);
 
-                                    // Distance and room gate cutoff filtering
-                                    let in_range = (RADAR_MAX_DISTANCE_CM == 0 || dist <= RADAR_MAX_DISTANCE_CM)
-                                        && (RADAR_MIN_DISTANCE_CM == 0 || dist >= RADAR_MIN_DISTANCE_CM)
-                                        && target_gate <= MAX_ROOM_GATE;
-
-                                    // Gate 0 has massive antenna crosstalk and chassis reflections, requiring higher energy.
-                                    // For room gates (1..=6), use the 500ms rolling average energy against the sensitivity threshold.
-                                    let has_sufficient_energy = if target_gate == 0 {
-                                        RADAR_GATE0_MIN_ENERGY == 0 || curr_gate_energy >= RADAR_GATE0_MIN_ENERGY
-                                    } else {
-                                        RADAR_MIN_ENERGY == 0 || avg_energy >= RADAR_MIN_ENERGY
+                                    let threshold = match target_gate {
+                                        0 => RADAR_GATE0_MIN_ENERGY,
+                                        1 => RADAR_GATE1_MIN_ENERGY,
+                                        _ => RADAR_MIN_ENERGY,
                                     };
+                                    let has_sufficient_energy = threshold == 0 || avg_energy >= threshold;
 
                                     let raw_detected = in_range && has_sufficient_energy;
+                                    target_distance_cm.store(if raw_detected { dist } else { 0 }, Ordering::Relaxed);
 
                                     // Multi-frame debounce logic
                                     if raw_detected {
@@ -387,34 +478,27 @@ impl RadarService {
                                     if should_log {
                                         last_state_log = Some(target_state);
                                         last_periodic_log = Instant::now();
-                                        match target_state {
-                                            1..=3 => {
-                                                let filter_str = if target_gate > MAX_ROOM_GATE {
-                                                    " [IGNORED: outside 5m room (Gate > 6)]"
-                                                } else if !in_range {
-                                                    " [IGNORED: out of distance cutoff]"
-                                                } else if !has_sufficient_energy {
-                                                    " [IGNORED: low energy / rear bleed]"
-                                                } else if !active_detected {
-                                                    " [DEBOUNCING: validating presence]"
-                                                } else {
-                                                    " [DETECTED: in-front presence]"
-                                                };
-                                                let state_str = match target_state {
-                                                    1 => "MOVING",
-                                                    2 => "STILL",
-                                                    _ => "MOVING+STILL",
-                                                };
-                                                info!(
-                                                    "🎯 [LD2420 UART] Target: {} | Dist: {} cm (Gate {}) | Window Energy: {} (500ms Avg: {}, Gate: {}, Max: {}){}",
-                                                    state_str, dist, target_gate, window_energy, avg_energy, curr_gate_energy, max_energy, filter_str
-                                                );
-                                            }
-                                            _ => info!(
-                                                "🎯 [LD2420 UART] Target code: {} | Dist: {} cm",
-                                                target_state, dist
-                                            ),
-                                        }
+                                        let state_str = match target_state {
+                                            1 => "MOVING",
+                                            2 => "STILL",
+                                            3 => "MOVING+STILL",
+                                            _ => "OTHER",
+                                        };
+                                        let filter_str = if target_gate > RADAR_MAX_GATE {
+                                            "IGNORED: outside 5m room"
+                                        } else if !in_range {
+                                            "IGNORED: out of distance cutoff"
+                                        } else if !has_sufficient_energy {
+                                            "IGNORED: below gate threshold"
+                                        } else if !active_detected {
+                                            "DEBOUNCING"
+                                        } else {
+                                            "DETECTED"
+                                        };
+                                        info!(
+                                            "🎯 [LD2420 UART] Target: {} | Dist: {} cm (Gate {}) | Window: {} (500ms Avg: {}, Thr: {}) [{}]",
+                                            state_str, dist, target_gate, window_energy, avg_energy, threshold, filter_str
+                                        );
                                     }
                                 }
                             }
@@ -453,10 +537,21 @@ impl RadarService {
                         }
 
                         if last_reinit_attempt.elapsed() > Duration::from_secs(10) {
-                            warn!("📡 [LD2420 UART] Re-sending binary configuration sequence after silence...");
-                            send_ld2420_config(&uart);
+                            warn!("📡 [LD2420 UART] Radar stream stalled (>4s); sending software restart (0x0068) and re-configuring...");
+                            restart_and_configure_ld2420(&uart);
+                            ring_len = 0;
                             last_reinit_attempt = Instant::now();
                         }
+                    } else if !in_binary_mode
+                        && last_reinit_attempt.elapsed() > Duration::from_secs(10)
+                    {
+                        // Module is alive but streaming ASCII "ON"/"Range" (simple mode) instead of energy
+                        // frames, e.g. after a config sequence that wasn't fully ACKed. Without energy
+                        // frames the gate-0 filtering can't run, so force energy mode again.
+                        warn!("📡 [LD2420 UART] No energy frames (simple/ASCII mode); re-applying energy mode config...");
+                        configure_ld2420_with_retry(&uart);
+                        ring_len = 0;
+                        last_reinit_attempt = Instant::now();
                     }
 
                     if read_err {

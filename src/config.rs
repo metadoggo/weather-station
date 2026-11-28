@@ -12,14 +12,11 @@ pub const AP_IP: &str = "192.168.71.1";
 /// Weather Configuration: fetch every 15 minutes (cached in-memory at all other times)
 pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes
 
-/// Remote Backend Sync & Message Display Settings
+/// Remote Backend Sync Settings
 pub const BACKEND_DEFAULT_URL: &str = "";
 pub const BACKEND_DEFAULT_API_KEY: &str = "";
 pub const BACKEND_DEFAULT_STATION_ID: &str = "default";
 pub const PRESENCE_REPORT_INTERVAL_SECS: u64 = 60;
-pub const WEATHER_DISPLAY_INTERVAL_SECS: u64 = 15;
-pub const MESSAGE_BASE_DISPLAY_SECS: u64 = 15;
-pub const MESSAGE_EXTRA_PER_MSG_SECS: u64 = 10;
 
 /// Fallback Geolocation: Central London
 pub const DEFAULT_LATITUDE: f64 = 51.4217201;
@@ -64,18 +61,26 @@ pub const RADAR_UART_RX_GPIO: u8 = 2;
 pub const RADAR_UART_BAUD: u32 = 115_200;
 
 /// Maximum detection distance in centimeters (0 to disable cutoff).
-/// Configured to 800cm (8.0 meters) to match the full presence distance range.
 pub const RADAR_MAX_DISTANCE_CM: u16 = 500;
 
 /// Minimum detection distance in centimeters (0 to disable cutoff).
-/// 20cm to eliminate casing/chassis proximity noise.
+/// 20cm eliminates casing/chassis touch noise.
 pub const RADAR_MIN_DISTANCE_CM: u16 = 20;
 
-/// Minimum signal energy threshold for target distance gate (0 to disable).
-pub const RADAR_MIN_ENERGY: u16 = 200;
+/// LD2420 distance gate width in centimeters (module reports gate centre: Gate 0 = 35cm).
+pub const RADAR_GATE_WIDTH_CM: u16 = 70;
 
-/// Minimum signal energy threshold specifically for Gate 0 (0..75cm) due to direct antenna coupling.
-pub const RADAR_GATE0_MIN_ENERGY: u16 = 15_000;
+/// Last in-room gate evaluated for presence (Gate 6 = 420..490cm, ~5m room boundary).
+pub const RADAR_MAX_GATE: usize = 6;
+
+/// Minimum 500ms-averaged energy for Gate 0 (0..70cm, above empty-room antenna crosstalk ~26k).
+pub const RADAR_GATE0_MIN_ENERGY: u16 = 28_000;
+
+/// Minimum 500ms-averaged energy for Gate 1 (70..140cm; allows still sitting at ~1m while rejecting weak bleed).
+pub const RADAR_GATE1_MIN_ENERGY: u16 = 4_500;
+
+/// Minimum 500ms-averaged energy for room Gates 2..=6 (140..490cm, empty-room noise floor <= 130).
+pub const RADAR_MIN_ENERGY: u16 = 300;
 
 /// Onboard WS2812 RGB LED max brightness percentage (1..100%).
 /// 25% provides vibrant color without blinding eye strain.
