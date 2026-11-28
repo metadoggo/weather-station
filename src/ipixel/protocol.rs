@@ -3,6 +3,7 @@ use crc32fast::Hasher as Crc32Hasher;
 pub const CMD_WRITE_PNG: u16 = 0x0002;
 #[allow(dead_code)]
 pub const CMD_WRITE_GIF: u16 = 0x0003;
+pub const CMD_SEND_TEXT: u16 = 0x0100; // Wire bytes [0x00, 0x01]
 pub const CMD_SET_DIY_MODE: u16 = 0x0104;
 pub const CMD_SET_POWER: u16 = 0x0107;
 #[allow(dead_code)]
@@ -10,6 +11,13 @@ pub const CMD_SET_CURRENT_TIME: u16 = 0x8001;
 pub const CMD_SET_BRIGHTNESS: u16 = 0x8004;
 
 pub const BUFFER_DIY_LIVE: u8 = 0x65;
+pub const TEXT_ANIM_SCROLL_LEFT: u8 = 0x01;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextSegment {
+    pub text: String,
+    pub color: [u8; 3],
+}
 
 /// Queries device info / sets time (CMD 0x8001)
 /// Header layout: [Length LE: 8, CMD LE: 0x8001, hour, min, sec, lang: 0]
@@ -303,6 +311,253 @@ pub fn make_live_frame_packet(rgb: &[u8], width: usize, height: usize) -> anyhow
     Ok(make_write_png_packet(&png, BUFFER_DIY_LIVE))
 }
 
+fn render_text_to_chunks(
+    text: &str,
+    color: [u8; 3],
+    char_height: usize,
+    chunk_width: usize,
+    trailing_pad_px: usize,
+    out_chunks: &mut Vec<u8>,
+    chunk_count: &mut usize,
+    max_chunks: usize,
+) {
+    let scale = if char_height <= 20 { 2usize } else { 3usize };
+    let y_offset = if char_height <= 20 { 0usize } else { 4usize };
+    let bytes_per_row = chunk_width / 8;
+    let opcode: u8 = if char_height >= 32 { 0x02 } else { 0x00 };
+
+    // Measure total pixel width of this segment
+    let mut text_px_width = 0usize;
+    let mut first = true;
+    for ch in text.chars() {
+        if !first {
+            text_px_width += scale;
+        }
+        first = false;
+        let gw = if ch == ' ' {
+            2
+        } else {
+            crate::weather::font::glyph_bits_matrix_light_8x(ch)
+                .map(|(w, _)| w as usize)
+                .unwrap_or(3)
+        };
+        text_px_width += gw * scale;
+    }
+
+    if text_px_width == 0 {
+        return;
+    }
+
+    let padded_width = text_px_width + trailing_pad_px;
+    let seg_chunks = ((padded_width + chunk_width - 1) / chunk_width).max(1);
+    let strip_width = seg_chunks * chunk_width;
+    let mut strip = vec![0u8; strip_width * char_height];
+
+    // Rasterize glyphs onto 1-bit strip
+    let mut cur_x = 0usize;
+    let mut first_char = true;
+    for ch in text.chars() {
+        if !first_char {
+            cur_x += scale;
+        }
+        first_char = false;
+
+        if ch == ' ' {
+            cur_x += 2 * scale;
+            continue;
+        }
+
+        if let Some((gw, rows)) = crate::weather::font::glyph_bits_matrix_light_8x(ch) {
+            let gw = gw as usize;
+            for (row_idx, &row_bits) in rows.iter().enumerate() {
+                for col in 0..gw {
+                    let shift = (gw - 1) - col;
+                    if (row_bits & (1 << shift)) != 0 {
+                        for sy in 0..scale {
+                            let py = y_offset + row_idx * scale + sy;
+                            if py >= char_height {
+                                continue;
+                            }
+                            for sx in 0..scale {
+                                let px = cur_x + col * scale + sx;
+                                if px < strip_width {
+                                    strip[py * strip_width + px] = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cur_x += gw * scale;
+        } else {
+            cur_x += 3 * scale;
+        }
+    }
+
+    // Slice strip into chunk blocks: [opcode, R, G, B, bitmap_bytes...]
+    // Bits are packed LSB-first within each byte to match iPixel's native text format.
+    for c_idx in 0..seg_chunks {
+        if *chunk_count >= max_chunks {
+            break;
+        }
+        let x_start = c_idx * chunk_width;
+        out_chunks.push(opcode);
+        out_chunks.extend_from_slice(&color);
+
+        for y in 0..char_height {
+            for byte_idx in 0..bytes_per_row {
+                let mut byte_val = 0u8;
+                for bit in 0..8 {
+                    let px = x_start + byte_idx * 8 + bit;
+                    if px < strip_width && strip[y * strip_width + px] != 0 {
+                        byte_val |= 1 << bit;
+                    }
+                }
+                out_chunks.push(byte_val);
+            }
+        }
+        *chunk_count += 1;
+    }
+}
+
+/// Builds native iPixel scrolling text BLE packets (`CMD 0x0100` / wire `[0x00, 0x01]`).
+/// Multiple segments are rendered sequentially into one continuous scrolling strip,
+/// each retaining its own RGB color, separated by a neutral bullet dot.
+pub fn make_send_text_segments_packets(
+    segments: &[TextSegment],
+    speed: u8,
+    matrix_height: usize,
+) -> Vec<Vec<u8>> {
+    let char_height = if matrix_height <= 20 { 16usize } else { 32usize };
+    let chunk_width = if char_height <= 20 { 8usize } else { 16usize };
+    const MAX_CHUNKS: usize = 250;
+
+    let non_empty: Vec<&TextSegment> = segments
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return Vec::new();
+    }
+
+    let mut chunks_bytes = Vec::new();
+    let mut num_chunks = 0usize;
+
+    for (idx, seg) in non_empty.iter().enumerate() {
+        if num_chunks >= MAX_CHUNKS {
+            break;
+        }
+        if idx > 0 {
+            render_text_to_chunks(
+                " * ",
+                [160, 160, 160],
+                char_height,
+                chunk_width,
+                2,
+                &mut chunks_bytes,
+                &mut num_chunks,
+                MAX_CHUNKS,
+            );
+        }
+        let trailing_pad = if idx + 1 == non_empty.len() {
+            chunk_width
+        } else {
+            2
+        };
+        render_text_to_chunks(
+            seg.text.trim(),
+            seg.color,
+            char_height,
+            chunk_width,
+            trailing_pad,
+            &mut chunks_bytes,
+            &mut num_chunks,
+            MAX_CHUNKS,
+        );
+    }
+
+    if num_chunks == 0 {
+        return Vec::new();
+    }
+
+    let primary_color = non_empty[0].color;
+    let clamped_speed = speed.clamp(1, 100);
+
+    // 13-byte text properties header
+    let properties: [u8; 13] = [
+        0x00,
+        0x01,
+        0x01,
+        TEXT_ANIM_SCROLL_LEFT,
+        clamped_speed,
+        0x00,
+        primary_color[0],
+        primary_color[1],
+        primary_color[2],
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ];
+
+    let mut data_payload = Vec::with_capacity(1 + properties.len() + chunks_bytes.len());
+    data_payload.push(num_chunks as u8);
+    data_payload.extend_from_slice(&properties);
+    data_payload.extend_from_slice(&chunks_bytes);
+
+    let mut hasher = Crc32Hasher::new();
+    hasher.update(&data_payload);
+    let crc = hasher.finalize();
+    let payload_size = data_payload.len() as u32;
+
+    const WINDOW_SIZE: usize = 12 * 1024;
+    let mut windows = Vec::new();
+    let mut pos = 0usize;
+    let mut window_idx = 0usize;
+
+    while pos < data_payload.len() {
+        let end = (pos + WINDOW_SIZE).min(data_payload.len());
+        let slice = &data_payload[pos..end];
+        let option: u8 = if window_idx == 0 { 0x00 } else { 0x02 };
+
+        let mut frame_content = Vec::with_capacity(13 + slice.len());
+        frame_content.extend_from_slice(&CMD_SEND_TEXT.to_le_bytes()); // [0x00, 0x01]
+        frame_content.push(option);
+        frame_content.extend_from_slice(&payload_size.to_le_bytes());
+        frame_content.extend_from_slice(&crc.to_le_bytes());
+        frame_content.push(0x00);
+        frame_content.push(0x00); // save_slot = 0 (live RAM, no EEPROM wear)
+        frame_content.extend_from_slice(slice);
+
+        let total_len = (2 + frame_content.len()) as u16;
+        let mut packet = Vec::with_capacity(total_len as usize);
+        packet.extend_from_slice(&total_len.to_le_bytes());
+        packet.extend_from_slice(&frame_content);
+        windows.push(packet);
+
+        window_idx += 1;
+        pos = end;
+    }
+
+    windows
+}
+
+pub fn make_send_text_packets(
+    text: &str,
+    color_rgb: [u8; 3],
+    speed: u8,
+    matrix_height: usize,
+) -> Vec<Vec<u8>> {
+    make_send_text_segments_packets(
+        &[TextSegment {
+            text: text.to_string(),
+            color: color_rgb,
+        }],
+        speed,
+        matrix_height,
+    )
+}
+
 /// Test pattern generation helpers
 pub mod patterns {
 
@@ -374,5 +629,62 @@ pub mod patterns {
             4 => (t, p, v),
             _ => (v, p, q),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_send_text_packet_header_and_crc_96x32() {
+        let packets = make_send_text_packets("HI", [255, 200, 0], 70, 32);
+        assert_eq!(packets.len(), 1);
+        let pkt = &packets[0];
+        let total_len = u16::from_le_bytes([pkt[0], pkt[1]]) as usize;
+        assert_eq!(total_len, pkt.len());
+        // Wire command bytes [0x00, 0x01] + option 0x00
+        assert_eq!(&pkt[2..5], &[0x00, 0x01, 0x00]);
+        let payload_size = u32::from_le_bytes([pkt[5], pkt[6], pkt[7], pkt[8]]) as usize;
+        let payload = &pkt[15..];
+        assert_eq!(payload_size, payload.len());
+        let expected_crc = u32::from_le_bytes([pkt[9], pkt[10], pkt[11], pkt[12]]);
+        let mut hasher = Crc32Hasher::new();
+        hasher.update(payload);
+        assert_eq!(hasher.finalize(), expected_crc);
+        // Properties: anim=1 (SCROLL_LEFT), speed=70
+        assert_eq!(payload[4], TEXT_ANIM_SCROLL_LEFT);
+        assert_eq!(payload[5], 70);
+        // First chunk opcode = 0x02 (32px height) and color [255, 200, 0]
+        assert_eq!(payload[14], 0x02);
+        assert_eq!(&payload[15..18], &[255, 200, 0]);
+    }
+
+    #[test]
+    fn test_send_text_multi_segment_colors_64x20() {
+        let segments = vec![
+            TextSegment {
+                text: "A".to_string(),
+                color: [255, 0, 0],
+            },
+            TextSegment {
+                text: "B".to_string(),
+                color: [0, 255, 0],
+            },
+        ];
+        let packets = make_send_text_segments_packets(&segments, 50, 20);
+        assert_eq!(packets.len(), 1);
+        let payload = &packets[0][15..];
+        let num_chunks = payload[0] as usize;
+        assert!(num_chunks >= 3);
+        // For height <= 20, opcode = 0x00 and each chunk is 4 + 16*1 = 20 bytes
+        let chunk_bytes = &payload[14..];
+        assert_eq!(chunk_bytes.len(), num_chunks * 20);
+        assert_eq!(chunk_bytes[0], 0x00);
+        assert_eq!(&chunk_bytes[1..4], &[255, 0, 0]);
+        // Last chunk (for "B") should carry green [0, 255, 0]
+        let last_chunk = &chunk_bytes[(num_chunks - 1) * 20..];
+        assert_eq!(last_chunk[0], 0x00);
+        assert_eq!(&last_chunk[1..4], &[0, 255, 0]);
     }
 }

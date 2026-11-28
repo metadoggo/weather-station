@@ -19,7 +19,7 @@ if [ -n "$PORT" ]; then
 fi
 
 echo "=== Building Adaptive Weather Station Release Binary ==="
-cargo +esp build --release --bin school-weather-station
+cargo +esp build --release --bin weather-station
 
 FLASH_SIZE="4mb"
 PARTITIONS="partitions_supermini.csv"
@@ -57,7 +57,7 @@ esac
 
 IMAGE="target/riscv32imac-esp-espidf/release/weather_station_flash.bin"
 BOOTLOADER="target/riscv32imac-esp-espidf/release/bootloader.bin"
-APP="target/riscv32imac-esp-espidf/release/school-weather-station"
+APP="target/riscv32imac-esp-espidf/release/weather-station"
 
 echo "=== Target Board: $BOARD_NAME ==="
 echo "=== Generating unified flash image ($FLASH_SIZE, $PARTITIONS) ==="

@@ -225,7 +225,7 @@ pub fn draw_text_centered(buf: &mut MatrixBuffer, s: &str, center_x: i32, y: i32
 // Full 8px tall capitals and digits, optimized for temperature and timeline metrics.
 // =============================================================================
 
-fn glyph_bits_matrix_light_8x(c: char) -> Option<(i32, [u8; 8])> {
+pub fn glyph_bits_matrix_light_8x(c: char) -> Option<(i32, [u8; 8])> {
     if let Some(res) = glyph_bits_matrix_light_8x_raw(c) {
         Some(res)
     } else {

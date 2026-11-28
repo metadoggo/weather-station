@@ -1,16 +1,16 @@
 [package]
-name = "school-weather-station"
+name = "weather-station"
 version = "0.1.0"
 edition = "2021"
 
-default-run = "school-weather-station"
+default-run = "weather-station"
 
 [lib]
-name = "school_weather_station"
+name = "weather_station"
 path = "src/lib.rs"
 
 [[bin]]
-name = "school-weather-station"
+name = "weather-station"
 path = "src/bin/station_96x32.rs"
 
 [[bin]]

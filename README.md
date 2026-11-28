@@ -1,6 +1,6 @@
-# ESP32-C6 School Weather Station (iPixel 32×96 LED Matrix)
+# ESP32-C6 Weather Station (iPixel 32×96 LED Matrix)
 
-A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)** that turns the microcontroller into a wireless smart **School Weather Station** displaying live local time, calendar, and hourly forecasts on an **iPixel 32×96 RGB LED matrix panel** via Bluetooth Low Energy (BLE Central).
+A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)** that turns the microcontroller into a wireless smart **Weather Station** displaying live local time, calendar, and hourly forecasts on an **iPixel 32×96 RGB LED matrix panel** via Bluetooth Low Energy (BLE Central).
 
 ---
 
@@ -74,7 +74,7 @@ Wi-Fi credentials and geolocation details are configured dynamically via a capti
    - The web interface remains accessible on your local home network at `http://<device-ip>/`.
    - If Wi-Fi is ever lost, the device automatically reverts to `Configuration::Mixed`, keeps retrying connection in the background, and re-enables the SoftAP and on-display setup credentials.
 
-Hardware & BLE defaults can still be fine-tuned in [src/config.rs](file:///Users/huy/Workspace/Radiant/school-weather-station/src/config.rs):
+Hardware & BLE defaults can still be fine-tuned in [src/config.rs](src/config.rs):
 - `AP_SSID` & `AP_PASS`: SoftAP fallback credentials.
 - `BLE_TARGET_NAME_PREFIX`: Default prefix is `"LED_BLE_"`.
 - `BLE_TARGET_ADDR_OVERRIDE`: Optional specific MAC address (leave empty to scan and connect automatically).

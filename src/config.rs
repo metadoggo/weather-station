@@ -12,6 +12,15 @@ pub const AP_IP: &str = "192.168.71.1";
 /// Weather Configuration: fetch every 15 minutes (cached in-memory at all other times)
 pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes
 
+/// Remote Backend Sync & Message Display Settings
+pub const BACKEND_DEFAULT_URL: &str = "";
+pub const BACKEND_DEFAULT_API_KEY: &str = "";
+pub const BACKEND_DEFAULT_STATION_ID: &str = "default";
+pub const PRESENCE_REPORT_INTERVAL_SECS: u64 = 60;
+pub const WEATHER_DISPLAY_INTERVAL_SECS: u64 = 15;
+pub const MESSAGE_BASE_DISPLAY_SECS: u64 = 15;
+pub const MESSAGE_EXTRA_PER_MSG_SECS: u64 = 10;
+
 /// Fallback Geolocation: Central London
 pub const DEFAULT_LATITUDE: f64 = 51.4217201;
 pub const DEFAULT_LONGITUDE: f64 = -0.0344731;

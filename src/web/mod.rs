@@ -78,6 +78,13 @@ impl WebServer {
                 "lat": saved_cfg.as_ref().and_then(|c| c.lat),
                 "lon": saved_cfg.as_ref().and_then(|c| c.lon),
                 "timezone": saved_cfg.as_ref().and_then(|c| c.timezone.clone()),
+                "backend_url": saved_cfg.as_ref().and_then(|c| c.backend_url.clone()),
+                "station_id": saved_cfg.as_ref().and_then(|c| c.station_id.clone()),
+                "has_backend_api_key": saved_cfg
+                    .as_ref()
+                    .and_then(|c| c.backend_api_key.as_ref())
+                    .map(|k| !k.is_empty())
+                    .unwrap_or(false),
             });
 
             let json_bytes = serde_json::to_vec(&status_data)?;
@@ -95,6 +102,7 @@ impl WebServer {
 
         // 4. Configuration Submission API: /api/config
         let wifi_connect = wifi_mgr.clone();
+        let cfg_save_store = config_store.clone();
         server.fn_handler("/api/config", Method::Post, move |mut req| -> anyhow::Result<()> {
             let mut body = Vec::new();
             let mut buf = [0u8; 256];
@@ -110,7 +118,18 @@ impl WebServer {
             }
 
             match serde_json::from_slice::<StationConfig>(&body) {
-                Ok(new_cfg) => {
+                Ok(mut new_cfg) => {
+                    // Preserve existing backend API key if submitted blank
+                    if new_cfg
+                        .backend_api_key
+                        .as_deref()
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true)
+                    {
+                        if let Some(prev) = cfg_save_store.lock().unwrap().load() {
+                            new_cfg.backend_api_key = prev.backend_api_key;
+                        }
+                    }
                     info!("Received valid StationConfig payload from web client");
                     match wifi_connect.connect_new_credentials(&new_cfg) {
                         Ok(ip) => {

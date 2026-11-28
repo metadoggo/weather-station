@@ -8,11 +8,11 @@ default:
 
 # Build adaptive weather station release binary
 build:
-    cargo +esp build --release --bin school-weather-station
+    cargo +esp build --release --bin weather-station
 
 # Build 96x32 matrix station release binary
 build-station:
-    cargo +esp build --release --bin school-weather-station
+    cargo +esp build --release --bin weather-station
 
 alias build-station-96x32 := build-station
 
@@ -55,7 +55,7 @@ flash target="auto" port="":
     fi
 
     echo "=== Building Adaptive Weather Station Release Binary ==="
-    cargo +esp build --release --bin school-weather-station
+    cargo +esp build --release --bin weather-station
 
     FLASH_SIZE="4mb"
     PARTITIONS="partitions_supermini.csv"
@@ -92,7 +92,7 @@ flash target="auto" port="":
     esac
 
     BOOTLOADER="target/riscv32imac-esp-espidf/release/bootloader.bin"
-    APP="target/riscv32imac-esp-espidf/release/school-weather-station"
+    APP="target/riscv32imac-esp-espidf/release/weather-station"
 
     echo "=== Target Board: $BOARD_NAME ==="
     echo "=== Flashing to $BOARD_NAME (preserving NVS) and launching serial monitor ==="

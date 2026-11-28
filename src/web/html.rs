@@ -274,6 +274,24 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
         </div>
       </fieldset>
 
+      <fieldset>
+        <legend>Remote Backend (Optional)</legend>
+        <div class="form-group">
+          <label for="backend-url">Backend URL</label>
+          <input type="url" id="backend-url" name="backend_url" placeholder="https://weather-station-backend.example.workers.dev">
+        </div>
+        <div class="row">
+          <div class="form-group">
+            <label for="backend-key">Device API Key</label>
+            <input type="password" id="backend-key" name="backend_api_key" placeholder="Leave blank to keep">
+          </div>
+          <div class="form-group">
+            <label for="station-id">Station ID</label>
+            <input type="text" id="station-id" name="station_id" placeholder="default" value="default">
+          </div>
+        </div>
+      </fieldset>
+
       <button type="submit" class="btn btn-primary" id="save-btn">
         <span>Save & Connect</span>
       </button>
@@ -302,6 +320,11 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
           if (data.lat) document.getElementById('lat').value = data.lat;
           if (data.lon) document.getElementById('lon').value = data.lon;
           if (data.timezone) document.getElementById('timezone').value = data.timezone;
+          if (data.backend_url) document.getElementById('backend-url').value = data.backend_url;
+          if (data.station_id) document.getElementById('station-id').value = data.station_id;
+          if (data.has_backend_api_key) {
+            document.getElementById('backend-key').placeholder = 'Configured (leave blank to keep)';
+          }
         }
       } catch (e) {
         // Normal if in minimal initial state
@@ -391,7 +414,10 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
         city: document.getElementById('city').value.trim(),
         lat: parseFloat(document.getElementById('lat').value),
         lon: parseFloat(document.getElementById('lon').value),
-        timezone: document.getElementById('timezone').value.trim()
+        timezone: document.getElementById('timezone').value.trim(),
+        backend_url: document.getElementById('backend-url').value.trim() || null,
+        backend_api_key: document.getElementById('backend-key').value.trim() || null,
+        station_id: document.getElementById('station-id').value.trim() || null
       };
 
       showStatus('info', '<div class="spinner"></div> Testing Wi-Fi connection and saving credentials...');

@@ -11,7 +11,8 @@ use log::*;
 use serde::Serialize;
 
 use crate::config::*;
-use crate::services::config_store::{ConfigStore, StationConfig};
+use crate::services::backend::BackendSyncService;
+use crate::services::config_store::{BackendConfig, ConfigStore, StationConfig};
 use crate::services::geo::{resolve_location, GeoLocation};
 use crate::services::network_controller::NetworkActivityController;
 use crate::web::dns::DnsCaptiveServer;
@@ -39,6 +40,8 @@ pub struct WifiManager {
     status: Arc<Mutex<WifiStatus>>,
     config_store: Arc<Mutex<ConfigStore>>,
     location: Arc<Mutex<GeoLocation>>,
+    backend_config: Arc<Mutex<BackendConfig>>,
+    backend_sync: Arc<Mutex<Option<BackendSyncService>>>,
     network_controller: Arc<Mutex<Option<NetworkActivityController>>>,
     dns_server: Arc<Mutex<Option<DnsCaptiveServer>>>,
     _sys_loop: EspSystemEventLoop,
@@ -74,8 +77,14 @@ impl WifiManager {
 
         let initial_cfg = config_store.load();
         let initial_loc = resolve_location(initial_cfg.as_ref());
+        let initial_backend = initial_cfg
+            .as_ref()
+            .map(|c| c.resolved_backend())
+            .unwrap_or_else(|| StationConfig::default().resolved_backend());
         let config_store = Arc::new(Mutex::new(config_store));
         let location = Arc::new(Mutex::new(initial_loc));
+        let backend_config = Arc::new(Mutex::new(initial_backend));
+        let backend_sync = Arc::new(Mutex::new(None));
         let network_controller = Arc::new(Mutex::new(None));
 
         let status = Arc::new(Mutex::new(WifiStatus {
@@ -321,6 +330,8 @@ impl WifiManager {
             status,
             config_store,
             location,
+            backend_config,
+            backend_sync,
             network_controller,
             dns_server,
             _sys_loop: sys_loop,
@@ -329,6 +340,14 @@ impl WifiManager {
 
     pub fn location(&self) -> GeoLocation {
         self.location.lock().unwrap().clone()
+    }
+
+    pub fn backend_config(&self) -> BackendConfig {
+        self.backend_config.lock().unwrap().clone()
+    }
+
+    pub fn set_backend_sync(&self, sync: BackendSyncService) {
+        *self.backend_sync.lock().unwrap() = Some(sync);
     }
 
     pub fn set_network_controller(&self, controller: NetworkActivityController) {
@@ -437,6 +456,10 @@ impl WifiManager {
             new_loc.city, new_loc.lat, new_loc.lon, new_loc.timezone
         );
         *self.location.lock().unwrap() = new_loc;
+        *self.backend_config.lock().unwrap() = new_cfg.resolved_backend();
+        if let Some(sync) = self.backend_sync.lock().unwrap().as_ref() {
+            sync.notify_config_changed();
+        }
         crate::services::invalidate_weather_cache();
         if let Some(ctrl) = self.network_controller.lock().unwrap().as_ref() {
             ctrl.restart_network();

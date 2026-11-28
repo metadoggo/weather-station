@@ -9,23 +9,23 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sntp::{EspSntp, SntpConf, SyncStatus};
 use log::*;
 
-use school_weather_station::ble::{run_ble_central_task, BleBridge, BleCommand};
-use school_weather_station::config::station_96x32::{
+use weather_station::ble::{run_ble_central_task, BleBridge, BleCommand};
+use weather_station::config::station_96x32::{
     MATRIX_HEIGHT, MATRIX_WIDTH,
 };
-use school_weather_station::config::{
+use weather_station::config::{
     ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
 };
-use school_weather_station::services::{
-    fetch_weather, get_daylight_phase, get_next_sun_event, ConfigStore,
-    DaylightPhase, ExponentialBackoff, NetworkActivityController, RadarService, RgbLedDriver,
-    WeatherData,
+use weather_station::services::{
+    fetch_weather, get_daylight_phase, get_next_sun_event, BackendSyncService, ConfigStore,
+    DaylightPhase, DisplayAction, DisplayPhaseController, ExponentialBackoff,
+    NetworkActivityController, PresenceSnapshot, RadarService, RgbLedDriver, WeatherData,
 };
-use school_weather_station::weather::{
+use weather_station::weather::{
     render_adaptive, render_setup_screen, CurrentInfo, DisplayStyle, MatrixBuffer,
 };
-use school_weather_station::web::WebServer;
-use school_weather_station::wifi::WifiManager;
+use weather_station::web::WebServer;
+use weather_station::wifi::WifiManager;
 
 const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 const MONTHS: [&str; 12] = [
@@ -184,6 +184,10 @@ fn main() -> anyhow::Result<()> {
     // Network activity is paused when presence is NONE, and restarted when presence is detected.
     let network_controller = NetworkActivityController::new(false);
     wifi_mgr.set_network_controller(network_controller.clone());
+
+    let backend_sync = BackendSyncService::new();
+    wifi_mgr.set_backend_sync(backend_sync.clone());
+    backend_sync.start_workers(wifi_mgr.clone())?;
     let net_ctrl_bg = network_controller.clone();
     let weather_bg = weather_store.clone();
     let wifi_bg = wifi_mgr.clone();
@@ -253,6 +257,7 @@ fn main() -> anyhow::Result<()> {
     let mut cached_solar_key: Option<(i32, i32, i32, i32, bool)> = None;
     let mut cached_solar_val: (DaylightPhase, f64, bool, String) =
         (DaylightPhase::Day, 45.0, true, "06:00".to_string());
+    let mut display_phase = DisplayPhaseController::new();
 
     loop {
         // 0. Auto-detect iPixel dimension from BLE query and adapt matrix buffer / styling
@@ -361,6 +366,18 @@ fn main() -> anyhow::Result<()> {
 
         let is_state_transition = last_presence_active != Some(is_presence_active);
 
+        backend_sync.update_presence(
+            PresenceSnapshot {
+                is_present: is_presence_active,
+                distance_cm: radar.distance_cm(),
+                energy: radar.energy(),
+                display_power: desired_power,
+                matrix_width: matrix_buffer.width,
+                matrix_height: matrix_buffer.height,
+            },
+            is_state_transition,
+        );
+
         // Control screen rotation and network activity on presence state transitions
         if is_state_transition {
             if is_presence_active {
@@ -442,60 +459,92 @@ fn main() -> anyhow::Result<()> {
         let mut active_style = DisplayStyle::from_dimensions(matrix_buffer.width, matrix_buffer.height);
 
         if is_connected && desired_power {
-            if is_ap_active {
-                let st = wifi_mgr.status();
-                render_setup_screen(
-                    &mut matrix_buffer,
-                    &st.ap_ssid,
-                    &st.ap_pass,
-                    &st.ap_ip,
-                    second_counter,
-                );
-                active_screen_name = "WifiSetup";
-            } else {
-                // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
-                let colon_blink = (current_sec % 2) == 0;
-                let minute = current_min.max(0) as u8;
-                let current_info = CurrentInfo {
-                    day_str,
-                    date_day_str,
-                    date_mon_str,
-                    time_str: time_str.clone(),
-                    colon_blink,
-                    next_sun_is_sunrise,
-                    next_sun_time_str: next_sun_time_str.clone(),
-                };
-                let render_result = render_adaptive(
-                    &mut matrix_buffer,
-                    &current_info,
-                    &current_weather,
-                    current_hour,
-                    minute,
-                    second_counter,
-                    is_presence_active,
-                );
-                active_screen_name = render_result.screen_or_panel_name;
-                active_style = render_result.style;
-            }
+            let cached_messages = backend_sync.current_messages();
+            let phase_action = display_phase.tick(
+                now_instant,
+                now_epoch as i64,
+                &cached_messages,
+                desired_power,
+                is_ap_active,
+                connection_restarted,
+            );
 
-            // Frame deduplication with periodic keyframe refresh:
-            // Only mark as sent if queued successfully so dropped frames retry on the next tick.
-            let needs_keyframe = last_frame_sent_time
-                .map(|t| t.elapsed() >= Duration::from_secs(10))
-                .unwrap_or(true);
-            if matrix_buffer.pixels != last_frame_pixels || needs_keyframe {
-                if bridge
-                    .send_command(BleCommand::FrameRgb {
-                        rgb: matrix_buffer.pixels.clone(),
-                        width: matrix_buffer.width,
-                        height: matrix_buffer.height,
-                    })
-                    .is_ok()
-                {
-                    last_frame_pixels.clone_from(&matrix_buffer.pixels);
-                    last_frame_sent_time = Some(now_instant);
+            match phase_action {
+                DisplayAction::SendMessage { segments, speed } => {
+                    let _ = bridge.send_command(BleCommand::SendText {
+                        segments,
+                        speed,
+                        matrix_height: matrix_buffer.height,
+                    });
+                    active_screen_name = "Message";
+                }
+                DisplayAction::HoldMessage => {
+                    active_screen_name = "Message";
+                }
+                DisplayAction::RenderWeather { force_redraw } => {
+                    if force_redraw {
+                        last_frame_pixels.clear();
+                        last_frame_sent_time = None;
+                    }
+
+                    if is_ap_active {
+                        let st = wifi_mgr.status();
+                        render_setup_screen(
+                            &mut matrix_buffer,
+                            &st.ap_ssid,
+                            &st.ap_pass,
+                            &st.ap_ip,
+                            second_counter,
+                        );
+                        active_screen_name = "WifiSetup";
+                    } else {
+                        // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
+                        let colon_blink = (current_sec % 2) == 0;
+                        let minute = current_min.max(0) as u8;
+                        let current_info = CurrentInfo {
+                            day_str,
+                            date_day_str,
+                            date_mon_str,
+                            time_str: time_str.clone(),
+                            colon_blink,
+                            next_sun_is_sunrise,
+                            next_sun_time_str: next_sun_time_str.clone(),
+                        };
+                        let render_result = render_adaptive(
+                            &mut matrix_buffer,
+                            &current_info,
+                            &current_weather,
+                            current_hour,
+                            minute,
+                            second_counter,
+                            is_presence_active,
+                        );
+                        active_screen_name = render_result.screen_or_panel_name;
+                        active_style = render_result.style;
+                    }
+
+                    // Frame deduplication with periodic keyframe refresh:
+                    // Only mark as sent if queued successfully so dropped frames retry on the next tick.
+                    let needs_keyframe = last_frame_sent_time
+                        .map(|t| t.elapsed() >= Duration::from_secs(10))
+                        .unwrap_or(true);
+                    if matrix_buffer.pixels != last_frame_pixels || needs_keyframe {
+                        if bridge
+                            .send_command(BleCommand::FrameRgb {
+                                rgb: matrix_buffer.pixels.clone(),
+                                width: matrix_buffer.width,
+                                height: matrix_buffer.height,
+                            })
+                            .is_ok()
+                        {
+                            last_frame_pixels.clone_from(&matrix_buffer.pixels);
+                            last_frame_sent_time = Some(now_instant);
+                        }
+                    }
                 }
             }
+        } else {
+            display_phase.reset();
         }
 
         // Minute heartbeat tracker

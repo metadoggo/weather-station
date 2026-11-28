@@ -32,12 +32,15 @@ CONFIG_LWIP_SO_RCVBUF=y
 
 # Custom Partition Table (4MB App Partition)
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/Users/huy/Workspace/Radiant/school-weather-station/partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="/Users/huy/Workspace/Radiant/school-weather-station/partitions.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/Users/huy/Workspace/Radiant/weather-station/station/partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="/Users/huy/Workspace/Radiant/weather-station/station/partitions.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 
 # SNTP & TLS Certificate Bundle support
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
 
