@@ -501,6 +501,80 @@ impl WifiManager {
         Ok(ip_str)
     }
 
+    /// Persists and connects updated Wi-Fi credentials while preserving location and backend settings.
+    pub fn update_wifi_credentials(
+        &self,
+        wifi_ssid: String,
+        wifi_pass: String,
+    ) -> Result<String, String> {
+        let mut cfg = {
+            self.config_store.lock().unwrap().load().unwrap_or_default()
+        };
+        cfg.apply_wifi(wifi_ssid, wifi_pass)?;
+        self.connect_new_credentials(&cfg)
+    }
+
+    /// Persists and applies updated location and timezone settings without touching Wi-Fi state.
+    pub fn update_location(
+        &self,
+        city: Option<String>,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        timezone: Option<String>,
+    ) -> Result<GeoLocation, String> {
+        let cfg = {
+            let mut store = self.config_store.lock().unwrap();
+            let mut cfg = store.load().unwrap_or_default();
+            cfg.apply_location(city, lat, lon, timezone)?;
+            store
+                .save(&cfg)
+                .map_err(|e| format!("Failed to save location: {:?}", e))?;
+            cfg
+        };
+
+        let new_loc = cfg.resolved_location();
+        info!(
+            "📍 Updated live location to {} ({:.4}, {:.4}), Timezone: {}",
+            new_loc.city, new_loc.lat, new_loc.lon, new_loc.timezone
+        );
+        *self.location.lock().unwrap() = new_loc.clone();
+        crate::services::invalidate_weather_cache();
+        if let Some(ctrl) = self.network_controller.lock().unwrap().as_ref() {
+            ctrl.restart_network();
+        }
+        Ok(new_loc)
+    }
+
+    /// Persists and applies updated remote backend settings without touching Wi-Fi state.
+    pub fn update_backend(
+        &self,
+        backend_url: Option<String>,
+        backend_api_key: Option<String>,
+        station_id: Option<String>,
+    ) -> Result<BackendConfig, String> {
+        let cfg = {
+            let mut store = self.config_store.lock().unwrap();
+            let mut cfg = store.load().unwrap_or_default();
+            cfg.apply_backend(backend_url, backend_api_key, station_id)?;
+            store
+                .save(&cfg)
+                .map_err(|e| format!("Failed to save backend config: {:?}", e))?;
+            cfg
+        };
+
+        let new_backend = cfg.resolved_backend();
+        info!(
+            "☁️ Updated backend config: configured={}, station_id='{}'",
+            new_backend.is_configured(),
+            new_backend.station_id
+        );
+        *self.backend_config.lock().unwrap() = new_backend.clone();
+        if let Some(sync) = self.backend_sync.lock().unwrap().as_ref() {
+            sync.notify_config_changed();
+        }
+        Ok(new_backend)
+    }
+
     pub fn handle_disconnect(&self) {
         let mut st = self.status.lock().unwrap();
         if !st.is_connected {
