@@ -267,6 +267,25 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
+    .notice {
+      margin-block-end: 1.25rem;
+      padding: 0.9rem 1rem;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      line-height: 1.45;
+      background: rgba(250, 204, 21, 0.12);
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      color: #fde68a;
+    }
+    .notice[hidden] { display: none; }
+    .notice strong { color: #fef3c7; }
+    .notice ol { margin: 0.5rem 0 0 1.25rem; }
+    .hint {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-block-start: 0.35rem;
+      line-height: 1.35;
+    }
     .footer {
       text-align: center;
       font-size: 0.75rem;
@@ -282,6 +301,18 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
       <h1>Weather Station Setup</h1>
       <p class="subtitle">Configure Wi-Fi, Location &amp; Remote Backend</p>
     </div>
+
+    <div id="readonly-notice" class="notice" role="note" hidden>
+      <strong>Read-only:</strong> you are viewing this page over your home network. Settings can
+      only be changed from the setup hotspot.
+      <ol>
+        <li>Hold the <strong>BOOT</strong> button on the station for 3 seconds.</li>
+        <li>Join the Wi-Fi network <strong id="notice-ap-ssid">WeatherStation-C6</strong> using the password shown on the display.</li>
+        <li>Open <strong id="notice-ap-ip">http://192.168.71.1/</strong>. The hotspot turns off after 10 minutes, or 1 minute after you save.</li>
+      </ol>
+    </div>
+
+    <div id="backend-error" class="status-box" role="status" style="margin-block-end:1.25rem;"></div>
 
     <div class="sections-grid">
       <form id="wifi-form" class="section-card" action="/api/config/wifi" method="POST" aria-labelledby="wifi-heading">
@@ -402,17 +433,18 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
 
           <div class="row">
             <div class="form-group">
-              <label for="backend-key">Device API Key</label>
+              <label for="backend-key">Station API key (from the dashboard → Stations)</label>
               <input
                 type="password"
                 id="backend-key"
                 name="backend_api_key"
-                placeholder="Leave blank to keep"
+                placeholder="wsk_… (required for a new backend URL)"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="none"
                 spellcheck="false"
               >
+              <p class="hint">Each station has its own key. Add the station in the dashboard, then paste the key shown there.</p>
             </div>
             <div class="form-group">
               <label for="station-id">Station ID</label>
@@ -420,12 +452,12 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
                 type="text"
                 id="station-id"
                 name="station_id"
-                placeholder="default"
-                value="default"
+                placeholder="Optional (the key identifies the station)"
                 autocorrect="off"
                 autocapitalize="none"
                 spellcheck="false"
               >
+              <p class="hint">If set, it must match the station the key was issued for.</p>
             </div>
           </div>
         </fieldset>
@@ -508,9 +540,21 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
         if (data.has_backend_api_key) {
           document.getElementById('backend-key').placeholder = 'Configured (leave blank to keep)';
         }
+        if (data.last_backend_error) {
+          setStatus('backend-error', 'error', 'Backend: ' + data.last_backend_error);
+        }
+        if (data.can_edit === false) setReadOnly(data);
       } catch (e) {
         // Normal if in minimal initial state
       }
+    }
+
+    function setReadOnly(data) {
+      if (data.ap_ssid) document.getElementById('notice-ap-ssid').textContent = data.ap_ssid;
+      if (data.ap_ip) document.getElementById('notice-ap-ip').textContent = `http://${data.ap_ip}/`;
+      document.getElementById('readonly-notice').hidden = false;
+      document.querySelectorAll('form fieldset').forEach((fs) => { fs.disabled = true; });
+      document.querySelectorAll('form button').forEach((btn) => { btn.disabled = true; });
     }
 
     async function scanWifi() {
@@ -675,7 +719,9 @@ pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
           keyInput.placeholder = 'Configured (leave blank to keep)';
         }
         const msg = data.configured
-          ? `Saved backend settings (Station: ${data.station_id}).`
+          ? (data.station_id
+              ? `Saved backend settings (Station: ${data.station_id}).`
+              : 'Saved backend settings.')
           : 'Remote backend cleared.';
         setStatus('backend-status', 'success', msg, { autoClearMs: 5000 });
       } catch (err) {

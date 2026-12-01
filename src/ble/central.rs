@@ -6,10 +6,17 @@ use std::sync::{
     mpsc::{Receiver, SyncSender},
     Arc, Mutex,
 };
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::config::*;
 use crate::ipixel::protocol::*;
+use crate::services::ConfigStore;
+
+/// Consecutive scans in which a pinned panel must be missing before the station falls back to
+/// pairing with any `BLE_TARGET_NAME_PREFIX` device (e.g. after the panel was replaced).
+/// Each scan lasts 10s plus up to 12s back-off, so this is roughly 20+ minutes.
+const PINNED_PANEL_MISSING_SCANS_BEFORE_REPAIR: u32 = 60;
 
 const WRITE_CHAR_UUID: BleUuid = uuid128!("0000fa02-0000-1000-8000-00805f9b34fb");
 const NOTIFY_CHAR_UUID: BleUuid = uuid128!("0000fa03-0000-1000-8000-00805f9b34fb");
@@ -42,6 +49,8 @@ pub struct BleStats {
     pub bytes_sent_kb: AtomicU32,
     pub matrix_width: AtomicU32,
     pub matrix_height: AtomicU32,
+    /// Set once the panel replied to the 0x8001 query with a known LED type.
+    pub dimensions_detected: AtomicBool,
 }
 
 impl BleStats {
@@ -58,6 +67,7 @@ impl BleStats {
             bytes_sent_kb: AtomicU32::new(0),
             matrix_width: AtomicU32::new(default_width),
             matrix_height: AtomicU32::new(default_height),
+            dimensions_detected: AtomicBool::new(false),
         }
     }
 }
@@ -96,6 +106,10 @@ impl BleBridge {
             BleCommand::SetPower(on) => {
                 // Control commands must never block the main loop or be dropped.
                 // Try non-blocking channel send first; if full, coalesce into atomic slot.
+                // Clear any older coalesced value *before* queueing, so a slot value the worker
+                // observes is always newer than every SetPower it has already dequeued (it discards
+                // those as stale). Relies on the main loop being the only sender.
+                self.stats.pending_power.store(-1, Ordering::SeqCst);
                 match self.sender.try_send(BleCommand::SetPower(on)) {
                     Ok(()) => Ok(()),
                     Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -109,6 +123,8 @@ impl BleBridge {
                 }
             }
             BleCommand::SetBrightness(b) => {
+                // Same ordering rule as SetPower: drop the older coalesced value before queueing.
+                self.stats.pending_brightness.store(-1, Ordering::SeqCst);
                 match self.sender.try_send(BleCommand::SetBrightness(b)) {
                     Ok(()) => Ok(()),
                     Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -147,20 +163,53 @@ impl BleBridge {
     }
 }
 
-/// Runs the BLE central scanning, connection, and chunk blasting loop
-pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
+/// Runs the BLE central scanning, connection, and chunk blasting loop.
+///
+/// The first panel the station connects to is pinned (persisted in NVS via `config_store`, and
+/// always kept for the rest of the boot) so later reconnects never grab a neighbouring panel.
+/// `BLE_TARGET_ADDR_OVERRIDE` takes precedence over the stored pin.
+pub fn run_ble_central_task(
+    stats: Arc<BleStats>,
+    rx: Receiver<BleCommand>,
+    config_store: Option<Arc<Mutex<ConfigStore>>>,
+) {
     info!("Starting BLE Central task on ESP32-C6...");
 
     let ble_device = BLEDevice::take();
-    let mut has_queried_dimensions = false;
     let mut scan_retry_secs = 2u64;
+    let mut pinned_addr: Option<String> = if !BLE_TARGET_ADDR_OVERRIDE.is_empty() {
+        Some(BLE_TARGET_ADDR_OVERRIDE.to_string())
+    } else {
+        config_store
+            .as_ref()
+            .and_then(|store| store.lock().ok().and_then(|s| s.ble_panel_addr()))
+    };
+    if let Some(ref addr) = pinned_addr {
+        info!("BLE central pinned to iPixel panel {}", addr);
+    }
+    let mut pinned_missing_scans = 0u32;
+    let mut last_peer_addr: Option<String> = None;
 
     loop {
-        info!(
-            "Scanning for iPixel displays (prefix: '{}')...",
-            BLE_TARGET_NAME_PREFIX
-        );
         stats.is_connected.store(false, Ordering::SeqCst);
+
+        // Only scan for the pinned panel, unless it has been missing for a long time (and was not
+        // pinned explicitly at compile time), in which case allow re-pairing with any panel.
+        let allow_any = pinned_addr.is_none()
+            || (BLE_TARGET_ADDR_OVERRIDE.is_empty()
+                && pinned_missing_scans >= PINNED_PANEL_MISSING_SCANS_BEFORE_REPAIR);
+        match (&pinned_addr, allow_any) {
+            (Some(addr), false) => info!("Scanning for pinned iPixel display {}...", addr),
+            (Some(addr), true) => warn!(
+                "Pinned iPixel display {} missing for {} scans; scanning for any '{}' display...",
+                addr, pinned_missing_scans, BLE_TARGET_NAME_PREFIX
+            ),
+            (None, _) => info!(
+                "Scanning for iPixel displays (prefix: '{}')...",
+                BLE_TARGET_NAME_PREFIX
+            ),
+        }
+        let pinned_scan = pinned_addr.clone();
 
         let target_device = block_on(async {
             let mut scan = BLEScan::new();
@@ -169,11 +218,14 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 .window(80)
                 .start(ble_device, 10000, |device, data| {
                     let addr_str = device.addr().to_string();
-                    if !BLE_TARGET_ADDR_OVERRIDE.is_empty()
-                        && addr_str.eq_ignore_ascii_case(BLE_TARGET_ADDR_OVERRIDE)
-                    {
-                        info!("Found target device by explicit MAC address: {}", addr_str);
-                        return Some(*device);
+                    if let Some(ref pinned) = pinned_scan {
+                        if addr_str.eq_ignore_ascii_case(pinned) {
+                            info!("Found pinned iPixel display: {}", addr_str);
+                            return Some(*device);
+                        }
+                        if !allow_any {
+                            return None;
+                        }
                     }
 
                     if let Some(name) = data.name() {
@@ -198,6 +250,9 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 dev
             }
             Ok(None) => {
+                if pinned_addr.is_some() {
+                    pinned_missing_scans = pinned_missing_scans.saturating_add(1);
+                }
                 warn!("Scan completed with no matching iPixel devices found. Retrying in {}s...", scan_retry_secs);
                 std::thread::sleep(Duration::from_secs(scan_retry_secs));
                 scan_retry_secs = (scan_retry_secs * 2).min(12);
@@ -246,6 +301,32 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
         // Record target address (is_connected will be set to true once GATT discovery and worker loop are ready)
         *stats.target_addr.lock().unwrap() = addr_str.clone();
+        pinned_missing_scans = 0;
+
+        // A different panel may have a different resolution: re-run auto-detection for it.
+        if last_peer_addr
+            .as_deref()
+            .map(|prev| !prev.eq_ignore_ascii_case(&addr_str))
+            .unwrap_or(false)
+        {
+            stats.dimensions_detected.store(false, Ordering::SeqCst);
+        }
+        last_peer_addr = Some(addr_str.clone());
+
+        // Pin this panel for future reconnects (this boot and, if possible, across reboots).
+        let is_new_pin = pinned_addr
+            .as_deref()
+            .map(|p| !p.eq_ignore_ascii_case(&addr_str))
+            .unwrap_or(true);
+        if is_new_pin && BLE_TARGET_ADDR_OVERRIDE.is_empty() {
+            info!("Pinning iPixel panel {} for future reconnects", addr_str);
+            pinned_addr = Some(addr_str.clone());
+            if let Some(ref store) = config_store {
+                if let Ok(mut store) = store.lock() {
+                    store.save_ble_panel_addr(&addr_str);
+                }
+            }
+        }
 
         let run_res = block_on(async {
             let negotiated_mtu = client.desc().map(|d| d.mtu()).unwrap_or(23);
@@ -291,6 +372,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                 write_char.properties()
             );
 
+            let mut notify_subscribed = false;
             if let Some(notify_char) = notify_char_opt {
                 info!(
                     "Found Notify Characteristic: {}. Subscribing...",
@@ -305,6 +387,7 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                         if let Some((w, h)) = decode_led_type(type_byte) {
                             stats_notify.matrix_width.store(w as u32, Ordering::SeqCst);
                             stats_notify.matrix_height.store(h as u32, Ordering::SeqCst);
+                            stats_notify.dimensions_detected.store(true, Ordering::SeqCst);
                             info!("🎯 Auto-detected iPixel LED matrix resolution: {}x{} (type code 0x{:02x} / {})", w, h, type_byte, type_byte);
                         } else {
                             warn!("Unknown iPixel LED type code: 0x{:02x} ({})", type_byte, type_byte);
@@ -312,20 +395,28 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
                     }
                 });
                 match notify_char.subscribe_notify(true).await {
-                    Ok(_) => info!("Successfully subscribed to iPixel notifications!"),
+                    Ok(_) => {
+                        notify_subscribed = true;
+                        info!("Successfully subscribed to iPixel notifications!");
+                    }
                     Err(e) => warn!("Failed to subscribe to iPixel notifications: {:?}", e),
                 }
             }
 
-            // Initialization sequence for iPixel display: query matrix resolution with CMD 0x8001
-            // Only query on first discovery to avoid waking up the stock iPixel clock on reconnects
-            if !has_queried_dimensions {
-                info!("Querying iPixel matrix resolution...");
-                write_char
-                    .write_value(&make_query_time_cmd(12, 0, 0), false)
-                    .await?;
-                esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
-                has_queried_dimensions = true;
+            // Initialization sequence for iPixel display: query matrix resolution with CMD 0x8001.
+            // Re-query on each connection until a valid reply has been decoded (or the panel
+            // changed), but not after that, to avoid waking up the stock iPixel clock on reconnects.
+            // Without a notify subscription the reply cannot arrive, so skip until the next connection.
+            if !stats.dimensions_detected.load(Ordering::SeqCst) {
+                if notify_subscribed {
+                    info!("Querying iPixel matrix resolution...");
+                    write_char
+                        .write_value(&make_query_time_cmd(12, 0, 0), false)
+                        .await?;
+                    esp_idf_svc::hal::delay::FreeRtos::delay_ms(50);
+                } else {
+                    warn!("Skipping iPixel resolution query (notifications unavailable); will retry on reconnect");
+                }
             }
 
             // Drain any stale queued commands from before disconnect/reconnect
@@ -339,47 +430,83 @@ pub fn run_ble_central_task(stats: Arc<BleStats>, rx: Receiver<BleCommand>) {
 
             let mut diy_mode_active = false;
             let mut current_brightness = 100u8;
-            let mut pending_cmd: Option<BleCommand> = None;
+            // Commands already taken off the channel, in execution order (older than anything in rx).
+            let mut backlog: VecDeque<BleCommand> = VecDeque::new();
 
             // Command and frame blast loop
             loop {
-                // Prioritize coalesced control commands if queue ever saturated
+                // Move everything queued so far into the backlog *before* reading the coalesced
+                // control slots. send_command clears a slot before queueing a newer command of the
+                // same kind, so a slot value seen here is newer than every command already in the
+                // backlog (anything queued after this point stays in rx and runs later, in order).
+                backlog.extend(rx.try_iter());
+
+                // Run coalesced control commands first and discard the backlog commands they
+                // supersede, so stale queued items cannot undo them (e.g. an old frame re-enabling
+                // DIY mode and lighting the panel after a coalesced power-off).
                 let p_pwr = stats.pending_power.swap(-1, Ordering::SeqCst);
-                let mut cmd = if p_pwr >= 0 {
-                    BleCommand::SetPower(p_pwr != 0)
-                } else {
-                    let p_brt = stats.pending_brightness.swap(-1, Ordering::SeqCst);
+                let p_brt = stats.pending_brightness.swap(-1, Ordering::SeqCst);
+                if p_pwr >= 0 || p_brt >= 0 {
+                    let queued: Vec<BleCommand> = backlog.drain(..).collect();
+                    let mut dropped = 0usize;
+                    for c in queued {
+                        let stale = match c {
+                            BleCommand::SetPower(_) => p_pwr >= 0,
+                            BleCommand::SetBrightness(_) => p_brt >= 0,
+                            BleCommand::FrameRgb { .. } | BleCommand::FramePng(_) => p_pwr == 0,
+                            _ => false,
+                        };
+                        if stale {
+                            dropped += 1;
+                        } else {
+                            backlog.push_back(c);
+                        }
+                    }
                     if p_brt >= 0 {
-                        BleCommand::SetBrightness(p_brt as u8)
-                    } else if let Some(pending) = pending_cmd.take() {
-                        pending
-                    } else {
-                        match rx.recv_timeout(Duration::from_millis(200)) {
-                            Ok(c) => c,
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                if !stats.is_connected.load(Ordering::Relaxed) {
-                                    warn!("BLE client detected disconnection during idle poll. Reconnecting...");
-                                    break;
-                                }
-                                continue;
+                        backlog.push_front(BleCommand::SetBrightness(p_brt as u8));
+                    }
+                    if p_pwr >= 0 {
+                        backlog.push_front(BleCommand::SetPower(p_pwr != 0));
+                    }
+                    if dropped > 0 {
+                        info!("Discarded {} stale queued BLE command(s) superseded by coalesced controls", dropped);
+                    }
+                }
+
+                let mut cmd = if let Some(next) = backlog.pop_front() {
+                    next
+                } else {
+                    match rx.recv_timeout(Duration::from_millis(200)) {
+                        Ok(c) => c,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if !stats.is_connected.load(Ordering::Relaxed) {
+                                warn!("BLE client detected disconnection during idle poll. Reconnecting...");
+                                break;
                             }
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                info!("Command channel disconnected. Terminating BLE worker.");
-                                return Ok(());
-                            }
+                            continue;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            info!("Command channel disconnected. Terminating BLE worker.");
+                            return Ok(());
                         }
                     }
                 };
 
                 // Drain any queued stale frames so the worker only processes the newest data.
-                // If a non-FrameRgb command (e.g. SetPower or SetBrightness) is in the queue,
-                // immediately prioritize it over obsolete display frames.
+                // Stop at the first non-FrameRgb command (e.g. SetPower or SetBrightness) and run it
+                // next, so it keeps its order relative to the frames. Only pull from rx once the
+                // backlog is empty, so a newer frame never jumps ahead of older commands.
                 if matches!(cmd, BleCommand::FrameRgb { .. }) {
+                    while matches!(backlog.front(), Some(BleCommand::FrameRgb { .. })) {
+                        cmd = backlog.pop_front().unwrap();
+                    }
+                }
+                if matches!(cmd, BleCommand::FrameRgb { .. }) && backlog.is_empty() {
                     while let Ok(newer) = rx.try_recv() {
                         if matches!(newer, BleCommand::FrameRgb { .. }) {
                             cmd = newer;
                         } else {
-                            pending_cmd = Some(newer);
+                            backlog.push_back(newer);
                             break;
                         }
                     }

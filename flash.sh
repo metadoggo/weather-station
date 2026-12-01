@@ -4,6 +4,14 @@ set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
+# Machine-specific ESP-IDF paths for the build below (optional, see .env.example).
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . ./.env
+    set +a
+fi
+
 TARGET="${1:-auto}"
 PORT="${2:-}"
 
@@ -55,20 +63,29 @@ case "$TARGET" in
         ;;
 esac
 
-IMAGE="target/riscv32imac-esp-espidf/release/weather_station_flash.bin"
 BOOTLOADER="target/riscv32imac-esp-espidf/release/bootloader.bin"
 APP="target/riscv32imac-esp-espidf/release/weather-station"
 
 echo "=== Target Board: $BOARD_NAME ==="
-echo "=== Generating unified flash image ($FLASH_SIZE, $PARTITIONS) ==="
-espflash save-image --chip esp32c6 --flash-size "$FLASH_SIZE" --merge --skip-padding \
-    --bootloader "$BOOTLOADER" \
-    --partition-table "$PARTITIONS" \
-    "$APP" "$IMAGE"
-
-echo "=== Flashing to $BOARD_NAME and launching monitor ==="
+# Flash bootloader, partition table and app at their own offsets only (espflash flash), so the
+# NVS partition (Wi-Fi credentials, location, backend settings) is preserved. Writing a merged
+# image from 0x0 would overwrite NVS with 0xFF padding.
+echo "=== Flashing to $BOARD_NAME (preserving NVS) and launching serial monitor ==="
 if [ -n "$PORT" ]; then
-    espflash write-bin 0x0 "$IMAGE" --port "$PORT" --monitor
+    espflash flash \
+        --chip esp32c6 \
+        --flash-size "$FLASH_SIZE" \
+        --bootloader "$BOOTLOADER" \
+        --partition-table "$PARTITIONS" \
+        --port "$PORT" \
+        --monitor \
+        "$APP"
 else
-    espflash write-bin 0x0 "$IMAGE" --monitor
+    espflash flash \
+        --chip esp32c6 \
+        --flash-size "$FLASH_SIZE" \
+        --bootloader "$BOOTLOADER" \
+        --partition-table "$PARTITIONS" \
+        --monitor \
+        "$APP"
 fi

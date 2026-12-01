@@ -32,8 +32,12 @@ CONFIG_LWIP_SO_RCVBUF=y
 
 # Custom Partition Table (4MB App Partition)
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/Users/huy/Workspace/Radiant/weather-station/station/partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="/Users/huy/Workspace/Radiant/weather-station/station/partitions.csv"
+# Relative to the generated ESP-IDF CMake project; .cargo/config.toml copies partitions.csv
+# there via ESP_IDF_GLOB_PARTITIONS_*, so this setting no longer depends on the checkout path.
+# The ESP-IDF install itself comes from the environment (IDF_PATH etc., see .env.example) or is
+# downloaded by esp-idf-sys into ./.embuild.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 

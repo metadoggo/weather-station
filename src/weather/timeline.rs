@@ -8,6 +8,9 @@ pub struct ForecastSlot {
     pub hour: u8,
     pub is_tomorrow: bool,
     pub is_night: bool,
+    /// False when the forecast has no entries for this slot (e.g. a cached forecast that has aged
+    /// past its last day). `forecast` then only holds placeholder values and must not be shown.
+    pub available: bool,
     pub forecast: HourlyForecast,
 }
 
@@ -60,7 +63,8 @@ fn build_slot_range(
     let is_slot_tomorrow = start_abs >= 24;
     let slot_start_hour = start_abs.rem_euclid(24) as u8;
 
-    let forecast = if !entries.is_empty() {
+    let available = !entries.is_empty();
+    let forecast = if available {
         let count = entries.len() as f32;
         let avg_temp = entries.iter().map(|e| e.temp_c).sum::<f32>() / count;
         let max_prob = entries.iter().map(|e| e.precip_prob).max().unwrap_or(0);
@@ -94,16 +98,17 @@ fn build_slot_range(
             wind_dir_deg: max_wind_entry.wind_dir_deg,
         }
     } else {
+        // Placeholder only (never displayed: `available` is false).
         HourlyForecast {
             hour: slot_start_hour,
             is_tomorrow: is_slot_tomorrow,
             is_day: (7..19).contains(&slot_start_hour),
-            temp_c: 15.0,
+            temp_c: 0.0,
             precip_prob: 0,
             precip_mm: 0.0,
-            weather_code: 1,
-            wind_speed_mph: 5.0,
-            wind_dir_deg: 210.0,
+            weather_code: 0,
+            wind_speed_mph: 0.0,
+            wind_dir_deg: 0.0,
         }
     };
 
@@ -112,13 +117,15 @@ fn build_slot_range(
         hour: slot_start_hour,
         is_tomorrow: is_slot_tomorrow,
         is_night: is_night_hour(slot_start_hour, forecast.is_day),
+        available,
         forecast,
     }
 }
 
-/// Builds the "NOW" slot using the current hour forecast, falling back to closest available hour.
+/// Builds the "NOW" slot using the current hour forecast, falling back to closest available hour
+/// of today. If the forecast has no entries for today the slot is marked unavailable.
 fn build_now_slot(weather: &WeatherData, current_hour: u8) -> ForecastSlot {
-    let current_forecast = weather
+    let found = weather
         .hourly
         .iter()
         .find(|e| !e.is_tomorrow && e.hour == current_hour)
@@ -130,25 +137,27 @@ fn build_now_slot(weather: &WeatherData, current_hour: u8) -> ForecastSlot {
                 .filter(|e| !e.is_tomorrow)
                 .min_by_key(|e| (e.hour as i32 - current_hour as i32).abs())
                 .copied()
-        })
-        .or_else(|| weather.hourly.first().copied())
-        .unwrap_or_else(|| HourlyForecast {
-            hour: current_hour,
-            is_tomorrow: false,
-            is_day: (7..19).contains(&current_hour),
-            temp_c: 15.0,
-            precip_prob: 10,
-            precip_mm: 0.0,
-            weather_code: 1,
-            wind_speed_mph: 8.0,
-            wind_dir_deg: 210.0,
         });
+    let available = found.is_some();
+    // Placeholder only (never displayed: `available` is false).
+    let current_forecast = found.unwrap_or(HourlyForecast {
+        hour: current_hour,
+        is_tomorrow: false,
+        is_day: (7..19).contains(&current_hour),
+        temp_c: 0.0,
+        precip_prob: 0,
+        precip_mm: 0.0,
+        weather_code: 0,
+        wind_speed_mph: 0.0,
+        wind_dir_deg: 0.0,
+    });
 
     ForecastSlot {
         label: Rc::from("NOW"),
         hour: current_hour,
         is_tomorrow: false,
         is_night: is_night_hour(current_hour, current_forecast.is_day),
+        available,
         forecast: current_forecast,
     }
 }
@@ -304,7 +313,7 @@ mod tests {
 
     #[test]
     fn test_select_8h_forecast_slots_rules() {
-        let weather = WeatherData::default_school_day();
+        let weather = WeatherData::test_fixture();
 
         // 5:01pm (17:01) -> nearest 5pm -> starts at 6pm
         // Col 1 = 6pm, Col 2 = 7pm, Col 3 = 8pm
@@ -366,5 +375,22 @@ mod tests {
         assert_eq!(&*s5[4].label, "14.16");
         assert_eq!(&*s5[5].label, "17.19");
         assert!(!s5[5].is_tomorrow);
+        assert!(s5.iter().all(|s| s.available));
+    }
+
+    #[test]
+    fn test_slots_unavailable_without_forecast_data() {
+        let mut weather = WeatherData::test_fixture();
+        weather.hourly.clear();
+        let slots = select_8h_forecast_slots(&weather, 10, 0);
+        assert_eq!(slots.len(), 6);
+        assert!(slots.iter().all(|s| !s.available));
+
+        // Only today's entries left (e.g. after a one-day rollover): tomorrow slots are unavailable.
+        let mut weather = WeatherData::test_fixture();
+        weather.hourly.retain(|e| !e.is_tomorrow);
+        let slots = select_8h_forecast_slots(&weather, 18, 30);
+        assert!(slots[0].available);
+        assert!(!slots[4].available && slots[4].is_tomorrow);
     }
 }

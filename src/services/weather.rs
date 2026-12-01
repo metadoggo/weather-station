@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::geo::GeoLocation;
-use super::http::http_get;
+use super::http::{http_get, preview};
 
 /// 1-minute in-memory cache for weather data (keyed by coordinates)
 static WEATHER_CACHE: Mutex<Option<(Instant, f64, f64, WeatherData)>> = Mutex::new(None);
@@ -80,54 +80,89 @@ impl HourlyForecast {
 pub struct WeatherData {
     pub hourly: Vec<HourlyForecast>,
     pub utc_offset_seconds: i32,
+    /// Local calendar day (days since 1970-01-01) that `is_tomorrow == false` entries refer to.
+    /// `None` until the first live forecast arrives (empty store), which is never rolled over.
+    pub local_day: Option<i64>,
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = m as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parses an Open-Meteo "YYYY-MM-DD" date into days since 1970-01-01.
+fn parse_local_day(date: &str) -> Option<i64> {
+    let mut parts = date.splitn(3, '-');
+    let y = parts.next()?.parse::<i64>().ok()?;
+    let m = parts.next()?.parse::<u32>().ok()?;
+    let d = parts.next()?.get(..2)?.parse::<u32>().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+/// Best-effort UTC offset for a configured IANA timezone when no offset from the weather API is
+/// known yet. Only the default timezone (Europe/London, with UK DST rules) and UTC are known;
+/// anything else returns `None`.
+pub fn fallback_utc_offset(timezone: &str, epoch_sec: i64) -> Option<i32> {
+    match timezone.trim() {
+        "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" => Some(0),
+        "Europe/London" => {
+            // BST runs from 01:00 UTC on the last Sunday of March to 01:00 UTC on the last
+            // Sunday of October.
+            let days = epoch_sec.div_euclid(86400);
+            // Year of `epoch_sec` (approximate is fine: only used to pick the DST boundaries).
+            let year = 1970 + (days as f64 / 365.2425).floor() as i64;
+            let last_sunday = |month: u32| -> i64 {
+                let last_day = days_from_civil(year, month, 31);
+                // 1970-01-01 was a Thursday (weekday 4, with Sunday = 0).
+                let weekday = (last_day + 4).rem_euclid(7);
+                last_day - weekday
+            };
+            let start = last_sunday(3) * 86400 + 3600;
+            let end = last_sunday(10) * 86400 + 3600;
+            Some(if epoch_sec >= start && epoch_sec < end { 3600 } else { 0 })
+        }
+        _ => None,
+    }
+}
+
+/// Current local calendar day (days since 1970-01-01) for a UTC epoch and offset.
+pub fn local_day_for_epoch(epoch_sec: i64, utc_offset_seconds: i32) -> i64 {
+    (epoch_sec + utc_offset_seconds as i64).div_euclid(86400)
 }
 
 impl WeatherData {
-    pub fn default_school_day() -> Self {
-        let mut hourly = Vec::with_capacity(48);
-        for day in 0..2 {
-            let is_tomorrow = day == 1;
-            for h in 0..24 {
-                // Realistic daylight temperature curve: cooler morning, peak at 2pm
-                let temp = if h < 6 {
-                    11.0
-                } else if h < 9 {
-                    13.0
-                } else if h < 14 {
-                    16.0 + (h as f32 - 9.0) * 0.8
-                } else if h < 18 {
-                    19.0 - (h as f32 - 14.0) * 0.5
-                } else {
-                    14.0 - (h as f32 - 18.0) * 0.6
-                };
-
-                // Moderate school day breeze & partly cloudy skies
-                let (code, precip_prob, precip_mm) = if h == 11 || h == 14 {
-                    (2, 20, 0.0) // Partly cloudy
-                } else if h == 17 {
-                    (61, 40, 0.4) // Light shower
-                } else {
-                    (1, 10, 0.0) // Clear / Mainly clear
-                };
-
-                hourly.push(HourlyForecast {
-                    hour: h as u8,
-                    is_tomorrow,
-                    is_day: h >= 7 && h < 19,
-                    temp_c: temp,
-                    precip_prob,
-                    precip_mm,
-                    weather_code: code,
-                    wind_speed_mph: 8.0 + (h as f32 % 5.0),
-                    wind_dir_deg: 215.0, // Southwest breeze
-                });
-            }
+    /// If the local date has advanced past the day this forecast was fetched for, returns a copy
+    /// re-based on `current_local_day`: entries for days that have passed are dropped and the
+    /// fetch's "tomorrow" entries become "today". Returns `None` when no rollover is needed.
+    pub fn rolled_to_local_day(&self, current_local_day: i64) -> Option<WeatherData> {
+        let base = self.local_day?;
+        let shift = current_local_day - base;
+        if shift <= 0 {
+            return None;
         }
-
-        Self {
+        let hourly = self
+            .hourly
+            .iter()
+            .filter(|e| shift == 1 && e.is_tomorrow)
+            .map(|e| HourlyForecast {
+                is_tomorrow: false,
+                ..*e
+            })
+            .collect();
+        Some(WeatherData {
             hourly,
-            utc_offset_seconds: 0, // UTC baseline before live forecast fetch
-        }
+            utc_offset_seconds: self.utc_offset_seconds,
+            local_day: Some(current_local_day),
+        })
     }
 }
 
@@ -151,7 +186,7 @@ struct OpenMeteoResponse {
 
 fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     let url = format!(
-        "http://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&wind_speed_unit=mph&forecast_days=2&timezone=auto",
+        "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&wind_speed_unit=mph&forecast_days=2&timezone=auto",
         loc.lat,
         loc.lon
     );
@@ -164,7 +199,7 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
         anyhow::bail!(
             "Open-Meteo returned non-JSON/HTML response (len: {}): {:?}",
             clean_json.len(),
-            &clean_json[..clean_json.len().min(120)]
+            preview(clean_json, 120)
         );
     }
 
@@ -175,7 +210,7 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
                 "Failed to deserialize Open-Meteo JSON (len: {}): {:?}. Preview: {:?}",
                 clean_json.len(),
                 e,
-                &clean_json[..clean_json.len().min(120)]
+                preview(clean_json, 120)
             );
             return Err(e.into());
         }
@@ -184,6 +219,7 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     let utc_offset = parsed.utc_offset_seconds.unwrap_or(0);
 
     let mut forecasts = Vec::new();
+    let mut local_day: Option<i64> = None;
 
     if let Some(hourly) = parsed.hourly {
         let count = hourly.time.len();
@@ -201,6 +237,7 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
             .and_then(|s| s.split('T').next())
             .unwrap_or("")
             .to_string();
+        local_day = parse_local_day(&first_date);
         let mut tomorrow_date: Option<String> = None;
 
         for i in 0..count {
@@ -226,11 +263,12 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
                 continue;
             };
 
-            let hour = if let Some(idx) = t_str.find('T') {
-                t_str[idx + 1..idx + 3].parse::<u8>().unwrap_or(0)
-            } else {
-                0
-            };
+            let hour = t_str
+                .find('T')
+                .and_then(|idx| t_str.get(idx + 1..idx + 3))
+                .and_then(|h| h.parse::<u8>().ok())
+                .filter(|h| *h < 24)
+                .unwrap_or(0);
 
             let is_day_val = is_days
                 .get(i)
@@ -265,6 +303,7 @@ fn fetch_weather_open_meteo(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     Ok(WeatherData {
         hourly: forecasts,
         utc_offset_seconds: utc_offset,
+        local_day,
     })
 }
 
@@ -310,4 +349,96 @@ pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     }
 
     Ok(data)
+}
+
+#[cfg(test)]
+impl WeatherData {
+    /// Synthetic two-day forecast used by unit tests only (never shown on a device).
+    pub fn test_fixture() -> Self {
+        let mut hourly = Vec::with_capacity(48);
+        for day in 0..2 {
+            let is_tomorrow = day == 1;
+            for h in 0..24 {
+                // Realistic daylight temperature curve: cooler morning, peak at 2pm
+                let temp = if h < 6 {
+                    11.0
+                } else if h < 9 {
+                    13.0
+                } else if h < 14 {
+                    16.0 + (h as f32 - 9.0) * 0.8
+                } else if h < 18 {
+                    19.0 - (h as f32 - 14.0) * 0.5
+                } else {
+                    14.0 - (h as f32 - 18.0) * 0.6
+                };
+
+                // Moderate school day breeze & partly cloudy skies
+                let (code, precip_prob, precip_mm) = if h == 11 || h == 14 {
+                    (2, 20, 0.0) // Partly cloudy
+                } else if h == 17 {
+                    (61, 40, 0.4) // Light shower
+                } else {
+                    (1, 10, 0.0) // Clear / Mainly clear
+                };
+
+                hourly.push(HourlyForecast {
+                    hour: h as u8,
+                    is_tomorrow,
+                    is_day: h >= 7 && h < 19,
+                    temp_c: temp,
+                    precip_prob,
+                    precip_mm,
+                    weather_code: code,
+                    wind_speed_mph: 8.0 + (h as f32 % 5.0),
+                    wind_dir_deg: 215.0, // Southwest breeze
+                });
+            }
+        }
+
+        Self {
+            hourly,
+            utc_offset_seconds: 0,
+            local_day: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_local_day() {
+        assert_eq!(parse_local_day("1970-01-01"), Some(0));
+        assert_eq!(parse_local_day("2026-10-20"), Some(1792454400 / 86400));
+        assert_eq!(parse_local_day("garbage"), None);
+    }
+
+    #[test]
+    fn test_rollover_after_midnight() {
+        let mut data = WeatherData::test_fixture();
+        data.local_day = Some(100);
+        data.hourly[24].temp_c = 99.0; // tomorrow 00:00
+        assert!(data.rolled_to_local_day(100).is_none());
+
+        let rolled = data.rolled_to_local_day(101).unwrap();
+        assert_eq!(rolled.hourly.len(), 24);
+        assert!(rolled.hourly.iter().all(|e| !e.is_tomorrow));
+        assert_eq!(rolled.hourly[0].temp_c, 99.0);
+
+        assert!(data.rolled_to_local_day(102).unwrap().hourly.is_empty());
+        assert!(WeatherData::default().rolled_to_local_day(1).is_none());
+    }
+
+    #[test]
+    fn test_london_fallback_offset() {
+        // 2026-07-01 12:00 UTC -> BST
+        assert_eq!(fallback_utc_offset("Europe/London", 1782907200), Some(3600));
+        // 2026-12-01 12:00 UTC -> GMT
+        assert_eq!(fallback_utc_offset("Europe/London", 1796126400), Some(0));
+        // 2026-10-25 00:59 UTC (last Sunday of October) -> still BST; 01:00 -> GMT
+        assert_eq!(fallback_utc_offset("Europe/London", 1792889940), Some(3600));
+        assert_eq!(fallback_utc_offset("Europe/London", 1792890000), Some(0));
+        assert_eq!(fallback_utc_offset("America/New_York", 1782907200), None);
+    }
 }

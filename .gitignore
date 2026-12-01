@@ -2,3 +2,5 @@
 /.embuild
 **/*.rs.bk
 Cargo.lock
+# Machine-specific ESP-IDF paths (see .env.example)
+.env

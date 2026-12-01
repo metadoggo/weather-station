@@ -98,7 +98,7 @@ mod tests {
             next_sun_is_sunrise: false,
             next_sun_time_str: "17:50".to_string(),
         };
-        let weather = WeatherData::default_school_day();
+        let weather = WeatherData::test_fixture();
         let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, true);
         assert_eq!(result.style, DisplayStyle::Matrix64x20);
         assert_eq!(result.screen_or_panel_name, "Current Info");
@@ -117,7 +117,7 @@ mod tests {
             next_sun_is_sunrise: false,
             next_sun_time_str: "17:50".to_string(),
         };
-        let weather = WeatherData::default_school_day();
+        let weather = WeatherData::test_fixture();
         let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, true);
         assert_eq!(result.style, DisplayStyle::Matrix96x32);
         assert_eq!(result.screen_or_panel_name, "Current Info");

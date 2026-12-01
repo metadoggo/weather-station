@@ -6,8 +6,19 @@
 
 /// SoftAP Configuration & Captive Portal Settings
 pub const AP_SSID: &str = "WeatherStation-C6";
-pub const AP_PASS: &str = "12345678";
+/// SoftAP password length. The password itself is generated randomly per device on
+/// first boot, persisted in NVS (see `ConfigStore::ap_password`) and shown on the setup screen.
+pub const AP_PASS_LEN: usize = 8;
 pub const AP_IP: &str = "192.168.71.1";
+
+/// BOOT button (GPIO9 on the ESP32-C6 DevKit and C6 Supermini, active low). Holding it for
+/// `SETUP_BUTTON_HOLD_SECS` while running starts the setup hotspot next to the working Wi-Fi.
+pub const SETUP_BUTTON_HOLD_SECS: u64 = 3;
+/// How long a button-started setup hotspot stays up.
+pub const SETUP_AP_WINDOW_SECS: u64 = 600; // 10 minutes
+/// After a successful save over the hotspot, the button-started hotspot closes this much later
+/// (time to save the remaining sections).
+pub const SETUP_AP_SAVE_GRACE_SECS: u64 = 60;
 
 /// Weather Configuration: fetch every 15 minutes (cached in-memory at all other times)
 pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes
@@ -15,7 +26,6 @@ pub const WEATHER_REFRESH_SECS: u64 = 900; // 15 minutes
 /// Remote Backend Sync Settings
 pub const BACKEND_DEFAULT_URL: &str = "";
 pub const BACKEND_DEFAULT_API_KEY: &str = "";
-pub const BACKEND_DEFAULT_STATION_ID: &str = "default";
 pub const PRESENCE_REPORT_INTERVAL_SECS: u64 = 60;
 
 /// Fallback Geolocation: Central London

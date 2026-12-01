@@ -1,5 +1,20 @@
 use log::*;
 
+/// Maximum buffered response body for GET requests (Open-Meteo forecast is ~10 KB).
+const MAX_GET_BODY: usize = 32 * 1024;
+/// Maximum buffered response body for backend POST requests.
+const MAX_POST_BODY: usize = 4 * 1024;
+
+/// Returns at most `max_chars` characters of `s` without splitting a UTF-8 sequence.
+pub fn preview(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+/// Only TLS-authenticated responses may adjust the clock (plain-HTTP Date headers can be forged).
+/// Small backwards corrections are ignored so a slightly stale Date never steps time back.
 fn sync_system_time_from_http_date(date_str: &str) {
     let mut now_epoch: libc::time_t = 0;
     unsafe {
@@ -56,8 +71,8 @@ fn sync_system_time_from_http_date(date_str: &str) {
     let days = era * 146097 + doe - 719468;
     let epoch_seconds = days * 86400 + hour * 3600 + min * 60 + sec;
 
-    let diff = (now_epoch as i64 - epoch_seconds).abs();
-    if diff > 5 {
+    let delta = epoch_seconds - now_epoch as i64;
+    if delta > 5 || delta < -60 {
         let tv = esp_idf_sys::timeval {
             tv_sec: epoch_seconds as _,
             tv_usec: 0,
@@ -72,8 +87,31 @@ fn sync_system_time_from_http_date(date_str: &str) {
     }
 }
 
+/// Non-2xx response from `http_post_json` (downcast the `anyhow::Error` to inspect the status).
+#[derive(Debug)]
+pub struct HttpStatusError {
+    pub url: String,
+    pub status: i32,
+    pub body_preview: String,
+}
+
+impl std::fmt::Display for HttpStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "HTTP POST {} failed with status {} ({:?})",
+            self.url, self.status, self.body_preview
+        )
+    }
+}
+
+impl std::error::Error for HttpStatusError {}
+
 struct HttpContext {
     body: Vec<u8>,
+    max_body: usize,
+    truncated: bool,
+    is_https: bool,
     error_msg: String,
 }
 
@@ -89,12 +127,17 @@ unsafe extern "C" fn http_event_handler(
                 if !evt.data.is_null() && evt.data_len > 0 {
                     let slice =
                         core::slice::from_raw_parts(evt.data as *const u8, evt.data_len as usize);
-                    ctx.body.extend_from_slice(slice);
+                    let room = ctx.max_body.saturating_sub(ctx.body.len());
+                    if slice.len() > room {
+                        ctx.truncated = true;
+                    }
+                    ctx.body.extend_from_slice(&slice[..slice.len().min(room)]);
                 }
             }
         }
         esp_idf_sys::esp_http_client_event_id_t_HTTP_EVENT_ON_HEADER => {
-            if !evt.header_key.is_null() && !evt.header_value.is_null() {
+            let is_https = ctx.as_ref().map(|c| c.is_https).unwrap_or(false);
+            if is_https && !evt.header_key.is_null() && !evt.header_value.is_null() {
                 if let (Ok(key), Ok(val)) = (
                     core::ffi::CStr::from_ptr(evt.header_key).to_str(),
                     core::ffi::CStr::from_ptr(evt.header_value).to_str(),
@@ -139,6 +182,9 @@ pub fn http_get(url: &str) -> anyhow::Result<String> {
 
     let mut ctx = HttpContext {
         body: Vec::with_capacity(4096),
+        max_body: MAX_GET_BODY,
+        truncated: false,
+        is_https: url.starts_with("https://"),
         error_msg: String::new(),
     };
 
@@ -214,11 +260,15 @@ pub fn http_get(url: &str) -> anyhow::Result<String> {
         esp_idf_sys::esp_http_client_cleanup(client);
     }
 
+    if ctx.truncated {
+        anyhow::bail!("HTTP GET {} response exceeded {} bytes", url, MAX_GET_BODY);
+    }
+
     let body_str = String::from_utf8(ctx.body)?;
     info!(
         "HTTP GET complete ({} bytes). Preview: {:?}",
         body_str.len(),
-        &body_str[..body_str.len().min(80)]
+        preview(&body_str, 80)
     );
     Ok(body_str)
 }
@@ -228,10 +278,16 @@ pub fn http_post_json(
     bearer_token: Option<&str>,
     json_body: &str,
 ) -> anyhow::Result<String> {
+    if bearer_token.map(|t| !t.is_empty()).unwrap_or(false) && !url.starts_with("https://") {
+        anyhow::bail!("Refusing to send API key over non-HTTPS URL {}", url);
+    }
     let c_url = std::ffi::CString::new(url)?;
 
     let mut ctx = HttpContext {
         body: Vec::with_capacity(1024),
+        max_body: MAX_POST_BODY,
+        truncated: false,
+        is_https: url.starts_with("https://"),
         error_msg: String::new(),
     };
 
@@ -318,12 +374,16 @@ pub fn http_post_json(
 
     if status_code < 200 || status_code >= 300 {
         let body_preview = String::from_utf8_lossy(&ctx.body[..ctx.body.len().min(160)]).to_string();
-        anyhow::bail!(
-            "HTTP POST {} failed with status {} ({:?})",
-            url,
-            status_code,
-            body_preview
-        );
+        return Err(HttpStatusError {
+            url: url.to_string(),
+            status: status_code,
+            body_preview,
+        }
+        .into());
+    }
+
+    if ctx.truncated {
+        anyhow::bail!("HTTP POST {} response exceeded {} bytes", url, MAX_POST_BODY);
     }
 
     Ok(String::from_utf8(ctx.body)?)

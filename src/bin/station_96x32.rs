@@ -15,9 +15,9 @@ use weather_station::config::{
     ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
 };
 use weather_station::services::{
-    fetch_weather, get_daylight_phase, get_next_sun_event, BackendSyncService, ConfigStore,
+    fallback_utc_offset, fetch_weather, get_daylight_phase, local_day_for_epoch, get_next_sun_event, BackendSyncService, ConfigStore,
     DaylightPhase, ExponentialBackoff, NetworkActivityController, PresenceSnapshot, RadarService,
-    RgbLedDriver, WeatherData,
+    RgbLedDriver, WeatherData, spawn_setup_button_task,
 };
 use weather_station::weather::{
     render_adaptive, render_setup_screen, CurrentInfo, DisplayStyle, MatrixBuffer,
@@ -133,6 +133,10 @@ fn main() -> anyhow::Result<()> {
         config_store,
     )?);
     let _web_server = WebServer::start(wifi_mgr.clone())?;
+    // Long-press BOOT (GPIO9) to open the setup hotspot while Wi-Fi is working.
+    if let Err(e) = spawn_setup_button_task(peripherals.pins.gpio9, wifi_mgr.clone()) {
+        error!("Failed to start BOOT button watcher: {:?}", e);
+    }
     let wifi_status = wifi_mgr.status();
     info!(
         "Wi-Fi Manager ready. Connected: {}, AP Active: {}",
@@ -170,8 +174,9 @@ fn main() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // 3. Initialize weather store with baseline school day data wrapped in Arc to avoid deep cloning
-    let weather_store = Arc::new(Mutex::new(Arc::new(WeatherData::default_school_day())));
+    // 3. Weather store starts empty (renderers show "--") until the first live forecast arrives;
+    // wrapped in Arc to avoid deep cloning
+    let weather_store = Arc::new(Mutex::new(Arc::new(WeatherData::default())));
 
     // 4. Initialize BLE Command Pipeline & Bridge for 96x32 Matrix
     // Starting BLE after Wi-Fi prevents 2.4GHz antenna contention during Wi-Fi association
@@ -179,11 +184,12 @@ fn main() -> anyhow::Result<()> {
     let bridge = Arc::new(bridge);
 
     let ble_stats = bridge.stats.clone();
+    let ble_config_store = wifi_mgr.config_store();
     std::thread::Builder::new()
         .name("ble_central".into())
         .stack_size(16384)
         .spawn(move || {
-            run_ble_central_task(ble_stats, ble_rx);
+            run_ble_central_task(ble_stats, ble_rx, Some(ble_config_store));
         })?;
 
     // 5. Background Weather Sync Task coordinated by NetworkActivityController
@@ -221,6 +227,13 @@ fn main() -> anyhow::Result<()> {
 
                 match fetch_result {
                     Ok(data) => {
+                        if data.local_day.is_some() {
+                            wifi_bg
+                                .config_store()
+                                .lock()
+                                .unwrap()
+                                .save_utc_offset(data.utc_offset_seconds);
+                        }
                         info!(
                             "[Station 96x32] Live weather forecast updated ({} hours)!",
                             data.hourly.len()
@@ -264,6 +277,8 @@ fn main() -> anyhow::Result<()> {
     let mut cached_solar_key: Option<(i32, i32, i32, i32, bool)> = None;
     let mut cached_solar_val: (DaylightPhase, f64, bool, String) =
         (DaylightPhase::Day, 45.0, true, "06:00".to_string());
+    // UTC offset to use until a live forecast (which carries the authoritative offset) arrives.
+    let stored_utc_offset = wifi_mgr.config_store().lock().unwrap().last_utc_offset();
 
     loop {
         // 0. Auto-detect iPixel dimension from BLE query and adapt matrix buffer / styling
@@ -284,8 +299,34 @@ fn main() -> anyhow::Result<()> {
         }
 
         let (utc_offset, current_weather) = {
-            let guard = weather_store.lock().unwrap();
-            (guard.utc_offset_seconds, guard.clone()) // Atomic refcount bump, zero heap allocation
+            let mut guard = weather_store.lock().unwrap();
+            let mut now: libc::time_t = 0;
+            unsafe {
+                libc::time(&mut now);
+            }
+            let utc_offset = if guard.local_day.is_some() {
+                guard.utc_offset_seconds
+            } else {
+                // No live forecast yet: use the last offset reported by the weather API (the
+                // location timezone silently defaults to Europe/London when unset, so it must not
+                // override a stored offset), else derive it from the timezone, else UTC.
+                stored_utc_offset
+                    .or_else(|| fallback_utc_offset(&wifi_mgr.location().timezone, now as i64))
+                    .unwrap_or(0)
+            };
+            // After local midnight, re-base the cached forecast on the new date so "today" never
+            // shows yesterday's hours (only once the clock is trustworthy).
+            if sntp_synced.load(Ordering::Relaxed) {
+                let today = local_day_for_epoch(now as i64, utc_offset);
+                if let Some(rolled) = guard.rolled_to_local_day(today) {
+                    info!(
+                        "Local date advanced since last forecast fetch; rolling forecast over ({} hours left)",
+                        rolled.hourly.len()
+                    );
+                    *guard = Arc::new(rolled);
+                }
+            }
+            (utc_offset, guard.clone()) // Atomic refcount bump, zero heap allocation
         };
 
         let (day_str, date_day_str, date_mon_str, time_str, current_hour, current_sec) =
@@ -309,7 +350,8 @@ fn main() -> anyhow::Result<()> {
         // In Setup/AP mode: warm pulsing amber (R=255, G=120, B=0)
         // In Normal mode: radar presence responsive
         if is_ap_active {
-            let (r, g, b) = if (second_counter % 2) == 0 {
+            // `second_counter` ticks every 500ms: toggle once per second.
+            let (r, g, b) = if (second_counter / 2) % 2 == 0 {
                 (255, 120, 0)
             } else {
                 (80, 40, 0)
@@ -481,14 +523,28 @@ fn main() -> anyhow::Result<()> {
                 // Blinking colon every second (toggles on every real clock second: 1s ON, 1s OFF)
                 let colon_blink = (current_sec % 2) == 0;
                 let minute = current_min.max(0) as u8;
-                let current_info = CurrentInfo {
-                    day_str,
-                    date_day_str,
-                    date_mon_str,
-                    time_str: time_str.clone(),
-                    colon_blink,
-                    next_sun_is_sunrise,
-                    next_sun_time_str: next_sun_time_str.clone(),
+                // Until SNTP has synced the clock only holds the seeded boot epoch, so show
+                // placeholders instead of a made-up time and date.
+                let current_info = if is_time_synced {
+                    CurrentInfo {
+                        day_str,
+                        date_day_str,
+                        date_mon_str,
+                        time_str: time_str.clone(),
+                        colon_blink,
+                        next_sun_is_sunrise,
+                        next_sun_time_str: next_sun_time_str.clone(),
+                    }
+                } else {
+                    CurrentInfo {
+                        day_str: "---",
+                        date_day_str: "--".to_string(),
+                        date_mon_str: "---",
+                        time_str: "--:--".to_string(),
+                        colon_blink: true,
+                        next_sun_is_sunrise,
+                        next_sun_time_str: "--:--".to_string(),
+                    }
                 };
                 let render_result = render_adaptive(
                     &mut matrix_buffer,

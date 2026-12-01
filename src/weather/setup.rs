@@ -24,7 +24,8 @@ pub fn render_setup_screen(
         draw_text(buf, &format!("IP: {}", ap_ip), 3, 26, green);
     } else {
         // 64x20 (Supermini) Matrix layout: alternate slides every 4 seconds
-        let slide = (second_counter / 4) % 2;
+        // (`second_counter` ticks every 500ms, so 8 ticks = 4s)
+        let slide = (second_counter / 8) % 2;
         let center_x = (buf.width as i32) / 2;
 
         if slide == 0 {

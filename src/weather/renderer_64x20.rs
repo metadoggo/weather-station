@@ -9,6 +9,9 @@ use crate::services::{WeatherCondition, WeatherData};
 
 #[derive(Debug, Clone)]
 pub struct TomorrowSchoolSummary {
+    /// False when the forecast has no school-hour entries for tomorrow; the other fields are then
+    /// placeholders and must not be shown.
+    pub available: bool,
     pub max_temp_c: f32,
     pub max_precip_prob: u8,
     pub max_precip_mm: f32,
@@ -18,6 +21,9 @@ pub struct TomorrowSchoolSummary {
 }
 
 
+
+/// Dim placeholder colour for "--" when no forecast data is available.
+const NO_DATA_COLOR: Rgb888 = Rgb888::new(50, 75, 100);
 
 pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolSummary {
     // School hours: 8am (08:00) to 5pm (17:00) inclusive
@@ -93,16 +99,18 @@ pub fn summarize_tomorrow_school_hours(weather: &WeatherData) -> TomorrowSchoolS
 
     if count == 0 {
         return TomorrowSchoolSummary {
-            max_temp_c: 18.0,
-            max_precip_prob: 20,
+            available: false,
+            max_temp_c: 0.0,
+            max_precip_prob: 0,
             max_precip_mm: 0.0,
-            max_wind_mph: 9.0,
-            wind_dir_deg: 220.0,
-            dominant_condition: WeatherCondition::PartlyCloudy,
+            max_wind_mph: 0.0,
+            wind_dir_deg: 0.0,
+            dominant_condition: WeatherCondition::Clear,
         };
     }
 
     TomorrowSchoolSummary {
+        available: true,
         max_temp_c: max_temp,
         max_precip_prob,
         max_precip_mm,
@@ -168,7 +176,10 @@ pub fn render_frame_64x20(
         // SCREEN 1: WEATHER NOW (Doubled 2x font: 10px per line)
         // =====================================================================
         1 => {
-            if let Some(slot) = slots.first() {
+            if slots.first().is_some_and(|s| !s.available) {
+                draw_text_2x(buf, "NOW", 10, 0, Rgb888::new(0, 255, 200));
+                draw_text_2x(buf, "--", 10, 10, NO_DATA_COLOR);
+            } else if let Some(slot) = slots.first() {
                 // 1. Weather Icon (Cols 1..8, Rows 6..13 - 8x8 vertically centered)
                 draw_weather_icon(buf, 1, 6, slot.forecast.condition(), slot.is_night);
 
@@ -214,7 +225,10 @@ pub fn render_frame_64x20(
         // =====================================================================
         2 => {
             let next_slot = slots.get(1).or_else(|| slots.first());
-            if let Some(slot) = next_slot {
+            if let Some(slot) = next_slot.filter(|s| !s.available) {
+                draw_text_2x(buf, &slot.label, 10, 0, Rgb888::new(240, 248, 255));
+                draw_text_2x(buf, "--", 10, 10, NO_DATA_COLOR);
+            } else if let Some(slot) = next_slot {
                 // 1. Weather Icon (Cols 1..8, Rows 6..13)
                 draw_weather_icon(buf, 1, 6, slot.forecast.condition(), slot.is_night);
 
@@ -264,6 +278,10 @@ pub fn render_frame_64x20(
         // =====================================================================
         // SCREEN 3: WEATHER TOMORROW (8AM - 5PM SCHOOL DAY SUMMARY in 2x font)
         // =====================================================================
+        3 if !tomorrow_summary.available => {
+            draw_text_2x(buf, "TMRW", 10, 0, Rgb888::new(255, 185, 30)); // Golden amber
+            draw_text_2x(buf, "--", 10, 10, NO_DATA_COLOR);
+        }
         3 => {
             // 1. Dominant Weather Icon (Daytime school hours)
             draw_weather_icon(buf, 1, 6, tomorrow_summary.dominant_condition, false);

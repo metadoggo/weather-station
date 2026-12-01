@@ -3,6 +3,10 @@
 # 1. ESP32-C6 (16MB Flash) & ESP32-C6 Supermini (4MB Flash)
 # 2. Dynamic runtime adaptation for 96x32 & 64x20 iPixel LED Matrices
 
+# Load machine-specific ESP-IDF paths (IDF_PATH, ESP_IDF_PATH, IDF_TOOLS_PATH, ...) from a local,
+# gitignored .env if present (see .env.example). Without them esp-idf-sys installs ESP-IDF itself.
+set dotenv-load
+
 default:
     @just --list
 

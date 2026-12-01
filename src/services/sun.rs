@@ -182,8 +182,11 @@ pub fn get_next_sun_event(
     }
 
     let local_epoch = epoch_sec + utc_offset_seconds as i64;
+    // `local_day_start` is numerically the epoch of UTC midnight on the *local* calendar date.
+    // `calculate_sunrise_sunset` returns minutes from UTC midnight of that date, so this is the
+    // correct base (subtracting the UTC offset here would shift every event by -offset).
     let local_day_start = local_epoch - local_epoch.rem_euclid(86400);
-    let utc_day_start = local_day_start - utc_offset_seconds as i64;
+    let utc_day_start = local_day_start;
 
     // Evaluate today's sun events at solar midday
     let noon_today = utc_day_start + 43200;
@@ -288,7 +291,7 @@ mod tests {
         // Compute exact sunset on 2026-10-20 BST (midday = 1792494000)
         let midday = 1792494000i64;
         let local_epoch = midday + utc_offset as i64;
-        let utc_day_start = (local_epoch - local_epoch.rem_euclid(86400)) - utc_offset as i64;
+        let utc_day_start = local_epoch - local_epoch.rem_euclid(86400);
         let (_, set_min) = calculate_sunrise_sunset(london_lat, london_lon, utc_day_start + 43200).unwrap();
         let set_epoch = utc_day_start + (set_min * 60.0).round() as i64;
 
@@ -303,5 +306,16 @@ mod tests {
             get_next_sun_event(london_lat, london_lon, set_epoch - 90 * 60, utc_offset);
         assert!(!is_sunrise_90m);
         assert!(label_90m.contains(':'));
+    }
+
+    #[test]
+    fn test_sunset_time_is_local_not_shifted_by_offset() {
+        // London 2026-10-20 12:00 BST: sunset is ~17:57 BST (16:57 UTC).
+        let (_, label) = get_next_sun_event(51.5074, -0.1278, 1792494000, 3600);
+        assert!(label.starts_with("17:"), "expected ~17:5x BST, got {}", label);
+
+        // Same instant viewed with UTC offset 0 should show ~16:5x.
+        let (_, label_utc) = get_next_sun_event(51.5074, -0.1278, 1792494000, 0);
+        assert!(label_utc.starts_with("16:"), "expected ~16:5x UTC, got {}", label_utc);
     }
 }

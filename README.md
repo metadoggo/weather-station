@@ -23,7 +23,7 @@ A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)**
   - Clean headers with no redundant text labels.
 - **100% Free Cloud APIs (No API Keys Required)**:
   - **IP Geolocation**: Auto-detects location and timezone using `http://ip-api.com/json/` on startup. Falls back to Central London (`51.5074° N, -0.1278° W`) if offline.
-  - **Open-Meteo API**: Queries high-resolution hourly weather forecasts (`http://api.open-meteo.com/v1/forecast?...`).
+  - **Open-Meteo API**: Queries high-resolution hourly weather forecasts (`https://api.open-meteo.com/v1/forecast?...`).
   - **SNTP Time Sync**: Syncs accurate local time via `pool.ntp.org`.
 - **Automatic 10-Minute Refresh**:
   - Automatically fetches updated weather data every 10 minutes in the background.
@@ -33,6 +33,26 @@ A dedicated embedded Rust application for the **ESP32-C6 (RISC-V architecture)**
   - Streams frames using GATT Write-Without-Response without dropped packets.
 
 ---
+
+## Building
+
+Requires the `esp` Rust toolchain (`espup`), `ldproxy`, `espflash` and optionally `just`.
+
+ESP-IDF paths are **not** hard-coded in `.cargo/config.toml`. Pick one:
+
+- **Let esp-idf-sys manage ESP-IDF (default):** with no `IDF_PATH` set, the first build downloads
+  ESP-IDF v5.2.3 and its tools into `./.embuild` (several GB, needs `git` and Python 3). Later
+  builds reuse it.
+- **Use an existing ESP-IDF install:** copy `.env.example` to `.env` (gitignored) and set
+  `IDF_PATH`, `ESP_IDF_PATH` and `IDF_TOOLS_PATH` (optionally `IDF_PYTHON_ENV_PATH`/`PYTHON`).
+  `just` (`set dotenv-load`) and `flash.sh` load `.env` automatically. Plain `cargo` does not read
+  `.env`, so export the same variables in your shell when calling `cargo` directly.
+
+```bash
+just build-all                         # both bins: weather-station, supermini-weather-station
+cargo +esp build --release --bins      # same, with the variables exported in your shell
+just test                              # cargo +esp test --no-run
+```
 
 ## Flashing to ESP32-C6 or ESP32-C6 Supermini
 
@@ -65,19 +85,25 @@ Once booted, the firmware connects to the iPixel matrix via BLE Central and quer
 Wi-Fi credentials and geolocation details are configured dynamically via a captive portal web interface and stored persistently in the ESP32's non-volatile memory (NVS):
 
 1. **First Boot or Wi-Fi Disconnected**:
-   - The ESP32 enables its onboard SoftAP (`WeatherStation-C6`, password: `12345678`).
+   - The ESP32 enables its onboard SoftAP (`WeatherStation-C6`; the per-device password is shown on the LED matrix setup screen).
    - The iPixel panel displays the SoftAP SSID, Password, and Setup IP (`192.168.71.1`).
    - Connecting any smartphone or PC opens the Captive Portal setup interface automatically.
    - The Web UI provides a Wi-Fi scanner, password toggle, and a 1-click **"Auto-Detect My Location"** button (detecting GPS coordinates and timezone).
    - The ESP32 validates the credentials live on the Station interface in Mixed mode before confirming and persisting them to NVS.
 2. **Connected Operation**:
    - The SoftAP is automatically disabled to conserve power and RF spectrum for BLE.
-   - The web interface remains accessible on your local home network at `http://<device-ip>/`.
+   - The web interface remains reachable on your home network at `http://<device-ip>/`, but only **read-only**: it shows the current settings (never the Wi-Fi password or API key) and the last backend error. Settings can only be saved over the setup hotspot; save requests from the home network get `403`, and `/api/scan` is hotspot-only too.
+   - **To change settings while Wi-Fi works:** hold the **BOOT** button (GPIO9) for 3 seconds. The SoftAP and captive DNS start next to the working Wi-Fi connection (Mixed mode) and the display shows the hotspot name, password and IP. The hotspot turns off after 10 minutes, or 1 minute after a successful save. If Wi-Fi drops during that time, the hotspot stays on as the normal fallback.
    - If Wi-Fi is ever lost, the device automatically reverts to `Configuration::Mixed`, keeps retrying connection in the background, and re-enables the SoftAP and on-display setup credentials.
+3. **Remote Backend (optional)**:
+   - Each station needs its own key. Add the station in the dashboard (**Stations**), copy its key (`wsk_...`, shown once), and enter it in the portal as **Station API key**. The station sends it as `Authorization: Bearer <key>` with every heartbeat (HTTPS only).
+   - Station ID is optional because the key identifies the station. If you set it, it must match the station the key was issued for, otherwise the backend answers `403`.
+   - Rejected heartbeats (`401` bad or revoked key, `403` station ID mismatch) are logged as errors and shown in the portal and in `/api/status` as `last_backend_error`.
+4. **Before the first forecast:** the display shows `--` for weather (no built-in demo forecast) and `--:--` until the clock syncs.
 
 Hardware & BLE defaults can still be fine-tuned in [src/config.rs](src/config.rs):
 
-- `AP_SSID` & `AP_PASS`: SoftAP fallback credentials.
+- `AP_SSID`: SoftAP fallback SSID (the password is generated randomly per device on first boot and stored in NVS).
 - `BLE_TARGET_NAME_PREFIX`: Default prefix is `"LED_BLE_"`.
 - `BLE_TARGET_ADDR_OVERRIDE`: Optional specific MAC address (leave empty to scan and connect automatically).
 - `WEATHER_REFRESH_SECS`: Refresh interval (default 900s = 15 minutes).

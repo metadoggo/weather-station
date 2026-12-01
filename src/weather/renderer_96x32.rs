@@ -7,7 +7,6 @@ use super::font::{
 use super::icons::{draw_sun_event_icon, draw_weather_icon_animated, draw_wind_arrow};
 use super::timeline::ForecastSlot;
 use super::types::{temp_color, CurrentInfo};
-use crate::services::WeatherCondition;
 
 /// Renders the main 96x32 weather stats & mini-forecast display.
 /// Layout:
@@ -34,15 +33,8 @@ fn render_current_info_panel(
     chart_slots: &[ForecastSlot],
     tick: usize,
 ) {
-    let curr_temp = now_slot.map(|s| s.forecast.temp_c).unwrap_or(15.0);
-    let curr_cond = now_slot
-        .map(|s| s.forecast.condition())
-        .unwrap_or(WeatherCondition::PartlyCloudy);
-    let curr_is_night = now_slot.map(|s| s.is_night).unwrap_or(false);
-    let curr_wind_speed = now_slot
-        .map(|s| s.forecast.wind_speed_mph.round() as i32)
-        .unwrap_or(8);
-    let curr_wind_dir = now_slot.map(|s| s.forecast.wind_dir_deg).unwrap_or(210.0);
+    // No forecast data for the current hour: show "--" rather than invented values.
+    let now_slot = now_slot.filter(|s| s.available);
 
     // =========================================================================
     // LEFT COLUMN (Cols 0..41, Center 21, full height y: 0..31):
@@ -105,23 +97,29 @@ fn render_current_info_panel(
     // 3. Bottom (y: 24..28): WIND DIRECTION ARROW & SPEED without MPH (centered at x: 51)
     // =========================================================================
 
-    // 1. Weather Icon (8x8, x: 47..54, y: 2..9)
-    draw_weather_icon_animated(buf, 51 - 4, 2, curr_cond, curr_is_night, tick);
+    if let Some(now) = now_slot {
+        let curr_temp = now.forecast.temp_c;
 
-    // 2. Temperature (8px font, centered at x: 51, y: 13..20)
-    let temp_str = format!("{}°", curr_temp.round() as i32);
-    let t_color = temp_color(curr_temp);
-    draw_text_centered_8x(buf, &temp_str, 51, 13, t_color);
+        // 1. Weather Icon (8x8, x: 47..54, y: 2..9)
+        draw_weather_icon_animated(buf, 51 - 4, 2, now.forecast.condition(), now.is_night, tick);
 
-    // 3. Wind Direction Arrow & Speed (without MPH suffix, centered at x: 51, y: 24..28)
-    let wind_color = Rgb888::new(160, 215, 245);
-    let wind_str = format!("{}", curr_wind_speed);
-    let wind_w = text_width(&wind_str);
-    let wind_total_w = 5 + 2 + wind_w;
-    let wind_start_x = 51 - (wind_total_w / 2);
+        // 2. Temperature (8px font, centered at x: 51, y: 13..20)
+        let temp_str = format!("{}°", curr_temp.round() as i32);
+        let t_color = temp_color(curr_temp);
+        draw_text_centered_8x(buf, &temp_str, 51, 13, t_color);
 
-    draw_wind_arrow(buf, wind_start_x, 24, curr_wind_dir, wind_color);
-    draw_text(buf, &wind_str, wind_start_x + 5 + 2, 24, wind_color);
+        // 3. Wind Direction Arrow & Speed (without MPH suffix, centered at x: 51, y: 24..28)
+        let wind_color = Rgb888::new(160, 215, 245);
+        let wind_str = format!("{}", now.forecast.wind_speed_mph.round() as i32);
+        let wind_w = text_width(&wind_str);
+        let wind_total_w = 5 + 2 + wind_w;
+        let wind_start_x = 51 - (wind_total_w / 2);
+
+        draw_wind_arrow(buf, wind_start_x, 24, now.forecast.wind_dir_deg, wind_color);
+        draw_text(buf, &wind_str, wind_start_x + 5 + 2, 24, wind_color);
+    } else {
+        draw_text_centered_8x(buf, "--", 51, 13, NO_DATA_COLOR);
+    }
 
     // Vertical Divider 2 before right mini-forecast column
     buf.draw_vline(60, 0, 31, Rgb888::new(25, 40, 60));
@@ -132,6 +130,9 @@ fn render_current_info_panel(
     // =========================================================================
     render_mini_forecast_column(buf, chart_slots, tick);
 }
+
+/// Dim placeholder colour for "--" when no forecast data is available.
+const NO_DATA_COLOR: Rgb888 = Rgb888::new(50, 75, 100);
 
 fn to_12h(hour24: u8) -> u8 {
     let h = hour24 % 12;
@@ -178,6 +179,11 @@ fn render_mini_forecast_column(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
             let label_w = text_width(&hour_label);
             let label_x = (LABEL_RIGHT_X + 1) - label_w;
             draw_text(buf, &hour_label, label_x, row_y + 2, label_color);
+
+            if !slot.available {
+                draw_text(buf, "--", TEMP_X, row_y + 2, NO_DATA_COLOR);
+                continue;
+            }
 
             // 2. 8x8 Weather Icon (full brightness at x = 79..=86)
             draw_weather_icon_animated(
@@ -236,7 +242,7 @@ fn render_mini_forecast_column(buf: &mut MatrixBuffer, chart_slots: &[ForecastSl
                 draw_text(buf, &abs_str, start_x + minus_w, temp_y, t_color);
             }
         } else {
-            draw_text(buf, "--", TEMP_X, row_y + 2, Rgb888::new(50, 75, 100));
+            draw_text(buf, "--", TEMP_X, row_y + 2, NO_DATA_COLOR);
         }
     }
 }
@@ -294,6 +300,7 @@ mod tests {
             hour,
             is_tomorrow: false,
             is_night: false,
+            available: true,
             forecast: HourlyForecast {
                 hour,
                 is_tomorrow: false,
@@ -346,7 +353,7 @@ mod tests {
     fn test_panel0_layout_dividers_and_mini_forecast_rows() {
         let mut buf = MatrixBuffer::new(96, 32);
         let info = sample_info();
-        let weather = WeatherData::default_school_day();
+        let weather = WeatherData::test_fixture();
         // 14:25 -> rounded 14 -> next 3h: 15 (3), 16 (4), 17 (5); next 3h block: 18.20 (6-8)
         let slots = select_8h_forecast_slots(&weather, 14, 25);
 

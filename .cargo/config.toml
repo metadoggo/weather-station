@@ -11,8 +11,11 @@ build-std = ["std", "panic_abort"]
 [env]
 MCU = "esp32c6"
 CRATE_CC_NO_DEFAULTS = "1"
-IDF_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/esp-idf/v5.2.3"
-ESP_IDF_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/esp-idf/v5.2.3"
-IDF_TOOLS_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif"
-IDF_PYTHON_ENV_PATH = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/python_env/idf5.2_py3.9_env"
-PYTHON = "/Users/huy/Workspace/Radiant/calling/ticker-direct-drive/.embuild/espressif/python_env/idf5.2_py3.9_env/bin/python"
+# Copy partitions.csv into the generated ESP-IDF CMake project (see sdkconfig.defaults)
+ESP_IDF_GLOB_PARTITIONS_BASE = { value = ".", relative = true }
+ESP_IDF_GLOB_PARTITIONS_FILE = "/partitions.csv"
+# ESP-IDF location is machine-specific and NOT set here. Either let esp-idf-sys download and
+# manage ESP-IDF itself (default: v5.2.3 under ./.embuild on the first build), or point it at an
+# existing install via IDF_PATH / ESP_IDF_PATH / IDF_TOOLS_PATH (and optionally
+# IDF_PYTHON_ENV_PATH / PYTHON) in your shell or in a local .env file (see .env.example; the
+# Justfile and flash.sh load it).

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::config::PRESENCE_REPORT_INTERVAL_SECS;
 use crate::services::backoff::ExponentialBackoff;
-use crate::services::http::http_post_json;
+use crate::services::http::{http_post_json, HttpStatusError};
 use crate::wifi::WifiManager;
 
 #[derive(Debug, Clone, Default)]
@@ -21,7 +21,8 @@ pub struct PresenceSnapshot {
 
 #[derive(Serialize)]
 struct HeartbeatRequest<'a> {
-    station_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    station_id: Option<&'a str>,
     is_present: bool,
     distance_cm: u16,
     energy: u16,
@@ -91,7 +92,7 @@ impl BackendSyncService {
                     let snap = presence_ref.lock().unwrap().clone();
                     let url = format!("{}/api/station/heartbeat", cfg.url);
                     let req = HeartbeatRequest {
-                        station_id: &cfg.station_id,
+                        station_id: cfg.station_id.as_deref(),
                         is_present: snap.is_present,
                         distance_cm: snap.distance_cm,
                         energy: snap.energy,
@@ -108,11 +109,31 @@ impl BackendSyncService {
                         }) {
                         Ok(_) => {
                             backoff.success();
+                            wifi_hb.set_last_backend_error(None);
                             Duration::from_secs(PRESENCE_REPORT_INTERVAL_SECS)
                         }
                         Err(e) => {
                             let delay = backoff.fail();
-                            warn!("Backend heartbeat failed: {:?}. Retrying in {:?}", e, delay);
+                            let status = e.downcast_ref::<HttpStatusError>().map(|h| h.status);
+                            let msg = match status {
+                                Some(401) => "Backend rejected the station API key (401). Issue a \
+                                    key for this station in the dashboard (Stations) and enter it \
+                                    in the setup portal."
+                                    .to_string(),
+                                Some(403) => format!(
+                                    "Backend rejected station ID '{}' (403): it does not match \
+                                     the station the API key was issued for.",
+                                    cfg.station_id.as_deref().unwrap_or("")
+                                ),
+                                Some(code) => format!("Backend heartbeat failed with HTTP {}", code),
+                                None => format!("Backend heartbeat failed: {}", e),
+                            };
+                            if matches!(status, Some(401) | Some(403)) {
+                                error!("❌ {} Retrying in {:?}", msg, delay);
+                            } else {
+                                warn!("Backend heartbeat failed: {:?}. Retrying in {:?}", e, delay);
+                            }
+                            wifi_hb.set_last_backend_error(Some(msg));
                             delay
                         }
                     };
