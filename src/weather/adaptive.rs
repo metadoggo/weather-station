@@ -62,9 +62,10 @@ pub fn render_adaptive(
             }
         }
         DisplayStyle::Matrix96x32 => {
-            let anim_tick = (second_counter / 2) as usize;
+            // `second_counter` ticks every 500ms: advance icon animation every tick (2fps).
+            let anim_tick = second_counter as usize;
             let slots = select_8h_forecast_slots(weather, current_hour, minute);
-            render_frame_96x32(buffer, info, &slots, anim_tick);
+            render_frame_96x32(buffer, info, &slots, anim_tick, second_counter);
             AdaptiveRenderResult {
                 style,
                 screen_or_panel_name: "Current Info",

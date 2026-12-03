@@ -2,6 +2,13 @@ use super::buffer::MatrixBuffer;
 use crate::services::WeatherCondition;
 use embedded_graphics::pixelcolor::Rgb888;
 
+/// Horizontal drift for 3-frame 8x8 icon animations: 0 -> +1 -> -1 px.
+/// Frame 0 is the rest position so the static icon (`tick == 0`) is unchanged.
+#[inline]
+fn drift3(tick: usize) -> i32 {
+    [0, 1, -1][tick % 3]
+}
+
 #[inline]
 pub fn draw_weather_icon(
     buf: &mut MatrixBuffer,
@@ -51,8 +58,8 @@ pub fn draw_weather_icon_animated(
     match cond {
         WeatherCondition::Clear => {
             if is_night {
-                // 8x8 Luminous Crescent Moon with twinkling stars (1fps)
-                let star_anim = tick % 2;
+                // 8x8 Luminous Crescent Moon with 3 stars twinkling in turn (2fps, 3 frames)
+                let star_anim = tick % 3;
                 buf.set_pixel(start_x + 3, start_y + 0, moon_amber);
                 buf.set_pixel(start_x + 4, start_y + 0, moon_pale);
 
@@ -105,9 +112,19 @@ pub fn draw_weather_icon_animated(
 
                 buf.set_pixel(start_x + 3, start_y + 7, moon_amber);
                 buf.set_pixel(start_x + 4, start_y + 7, moon_pale);
+                // Star 3 at (7, 7)
+                buf.set_pixel(
+                    start_x + 7,
+                    start_y + 7,
+                    if star_anim == 2 {
+                        star_bright
+                    } else {
+                        star_dim
+                    },
+                );
             } else {
-                // 8x8 Sun with rays pulsing/rotating at 1fps
-                let ray_anim = tick % 2;
+                // 8x8 Sun with rays shimmering at 2fps (3 frames)
+                let ray_anim = tick % 3;
                 if ray_anim == 0 {
                     // Cardinal rays
                     buf.set_pixel(start_x + 2, start_y + 0, amber);
@@ -118,7 +135,7 @@ pub fn draw_weather_icon_animated(
                     buf.set_pixel(start_x + 7, start_y + 5, amber);
                     buf.set_pixel(start_x + 2, start_y + 7, amber);
                     buf.set_pixel(start_x + 5, start_y + 7, amber);
-                } else {
+                } else if ray_anim == 1 {
                     // Diagonal flare rays
                     buf.set_pixel(start_x + 1, start_y + 1, amber);
                     buf.set_pixel(start_x + 6, start_y + 1, amber);
@@ -128,6 +145,16 @@ pub fn draw_weather_icon_animated(
                     buf.set_pixel(start_x + 4, start_y + 0, yellow);
                     buf.set_pixel(start_x + 3, start_y + 7, yellow);
                     buf.set_pixel(start_x + 4, start_y + 7, yellow);
+                } else {
+                    // Cardinal tip rays on all four sides
+                    buf.set_pixel(start_x + 3, start_y + 0, amber);
+                    buf.set_pixel(start_x + 4, start_y + 0, amber);
+                    buf.set_pixel(start_x + 3, start_y + 7, amber);
+                    buf.set_pixel(start_x + 4, start_y + 7, amber);
+                    buf.set_pixel(start_x + 0, start_y + 3, amber);
+                    buf.set_pixel(start_x + 0, start_y + 4, amber);
+                    buf.set_pixel(start_x + 7, start_y + 3, amber);
+                    buf.set_pixel(start_x + 7, start_y + 4, amber);
                 }
 
                 for y in 2..=5 {
@@ -147,7 +174,9 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::PartlyCloudy => {
-            let anim = (tick % 2) as i32;
+            // 3-frame cycle: sun rays use `anim`, cloud top puff drifts via `drift`
+            let anim = tick % 3;
+            let drift = drift3(tick);
             if is_night {
                 // Moon peeking over cloud on top right
                 buf.set_pixel(start_x + 4, start_y + 0, moon_amber);
@@ -161,9 +190,9 @@ pub fn draw_weather_icon_animated(
                 buf.set_pixel(start_x + 5, start_y + 2, moon_gold);
                 buf.set_pixel(start_x + 6, start_y + 2, moon_pale);
 
-                // Cloud on lower half shifting slightly at 1fps
-                buf.set_pixel(start_x + 2 + anim, start_y + 2, cloud_white);
-                buf.set_pixel(start_x + 3 + anim, start_y + 2, cloud_white);
+                // Cloud on lower half shifting slightly at 2fps
+                buf.set_pixel(start_x + 2 + drift, start_y + 2, cloud_white);
+                buf.set_pixel(start_x + 3 + drift, start_y + 2, cloud_white);
                 for x in 1..=5 {
                     buf.set_pixel(start_x + x, start_y + 3, cloud_white);
                 }
@@ -179,19 +208,24 @@ pub fn draw_weather_icon_animated(
                     buf.set_pixel(start_x + 4, start_y + 0, amber);
                     buf.set_pixel(start_x + 6, start_y + 0, amber);
                     buf.set_pixel(start_x + 7, start_y + 1, amber);
-                } else {
+                } else if anim == 1 {
                     buf.set_pixel(start_x + 3, start_y + 0, yellow);
                     buf.set_pixel(start_x + 5, start_y + 0, yellow);
                     buf.set_pixel(start_x + 7, start_y + 0, amber);
                     buf.set_pixel(start_x + 7, start_y + 2, amber);
+                } else {
+                    buf.set_pixel(start_x + 5, start_y + 0, amber);
+                    buf.set_pixel(start_x + 6, start_y + 0, amber);
+                    buf.set_pixel(start_x + 7, start_y + 1, yellow);
+                    buf.set_pixel(start_x + 7, start_y + 2, yellow);
                 }
                 buf.set_pixel(start_x + 5, start_y + 1, yellow);
                 buf.set_pixel(start_x + 6, start_y + 1, yellow);
                 buf.set_pixel(start_x + 6, start_y + 2, yellow);
 
                 // Cloud on lower half
-                buf.set_pixel(start_x + 2 + anim, start_y + 2, cloud_white);
-                buf.set_pixel(start_x + 3 + anim, start_y + 2, cloud_white);
+                buf.set_pixel(start_x + 2 + drift, start_y + 2, cloud_white);
+                buf.set_pixel(start_x + 3 + drift, start_y + 2, cloud_white);
                 for x in 1..=5 {
                     buf.set_pixel(start_x + x, start_y + 3, cloud_white);
                 }
@@ -205,8 +239,8 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::Overcast => {
-            // Large fluffy cloud with subtle puff animation at 1fps
-            let puff = (tick % 2) as i32;
+            // Large fluffy cloud with subtle puff animation at 2fps (3 frames)
+            let puff = drift3(tick);
             buf.set_pixel(start_x + 3 + puff, start_y + 1, cloud_white);
             buf.set_pixel(start_x + 4 + puff, start_y + 1, cloud_white);
             for x in 2..=5 {
@@ -224,13 +258,13 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::Fog => {
-            // Layered horizontal mist drifting at 1fps
-            let drift = (tick % 2) as i32;
+            // Layered horizontal mist drifting at 2fps (3 frames, middle band counter-drifts)
+            let drift = drift3(tick);
             for x in (1 + drift)..=(6 + drift).min(7) {
                 buf.set_pixel(start_x + x, start_y + 1, mist);
                 buf.set_pixel(start_x + x, start_y + 5, mist);
             }
-            for x in (1 + (1 - drift))..=(6 + (1 - drift)).min(7) {
+            for x in (2 - drift)..=(7 - drift).min(7) {
                 buf.set_pixel(start_x + x, start_y + 3, mist);
             }
             for x in 2..=5 {
@@ -239,7 +273,7 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::Drizzle => {
-            // Cloud + light cyan dots falling at 1fps
+            // Cloud + light cyan dots falling at 2fps
             for x in 2..=5 {
                 buf.set_pixel(start_x + x, start_y + 1, cloud_white);
             }
@@ -257,7 +291,7 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::Rain => {
-            // Cloud + falling rain drops (1fps)
+            // Cloud + falling rain drops (2fps)
             for x in 2..=5 {
                 buf.set_pixel(start_x + x, start_y + 1, cloud_white);
             }
@@ -275,7 +309,7 @@ pub fn draw_weather_icon_animated(
         }
 
         WeatherCondition::HeavyRain => {
-            // Darker storm cloud + dense rain cascading at 1fps
+            // Darker storm cloud + dense rain cascading at 2fps
             for x in 2..=5 {
                 buf.set_pixel(start_x + x, start_y + 1, cloud_shadow);
             }
@@ -285,16 +319,25 @@ pub fn draw_weather_icon_animated(
             for x in 0..=7 {
                 buf.set_pixel(start_x + x, start_y + 3, cloud_dark);
             }
-            let step = (tick % 2) as i32;
-            for y in 4..=6 {
-                buf.set_pixel(start_x + 1, start_y + y + step, rain_dark);
-                buf.set_pixel(start_x + 4, start_y + y + (1 - step), cyan);
-                buf.set_pixel(start_x + 6, start_y + y + step, rain_dark);
+            // Dashed streaks in rows 4..7 scrolling down 1px per frame (3 frames)
+            let step = (tick % 3) as i32;
+            for y in 4..=7 {
+                // A pixel is lit unless it falls on the moving gap of its column.
+                let lit = |phase: i32| (y - step + phase).rem_euclid(3) != 0;
+                if lit(0) {
+                    buf.set_pixel(start_x + 1, start_y + y, rain_dark);
+                }
+                if lit(1) {
+                    buf.set_pixel(start_x + 4, start_y + y, cyan);
+                }
+                if lit(2) {
+                    buf.set_pixel(start_x + 6, start_y + y, rain_dark);
+                }
             }
         }
 
         WeatherCondition::Thunderstorm => {
-            // Dark cloud + lightning bolt flashing at 1fps
+            // Dark cloud + rain, then a lightning flash (2fps, 3 frames)
             for x in 2..=5 {
                 buf.set_pixel(start_x + x, start_y + 1, cloud_shadow);
             }
@@ -304,8 +347,8 @@ pub fn draw_weather_icon_animated(
             for x in 0..=7 {
                 buf.set_pixel(start_x + x, start_y + 3, cloud_dark);
             }
-            let strike = (tick % 2) == 1;
-            if strike {
+            let frame = tick % 3;
+            if frame == 2 {
                 buf.set_pixel(start_x + 4, start_y + 4, lightning);
                 buf.set_pixel(start_x + 3, start_y + 5, lightning);
                 buf.set_pixel(start_x + 4, start_y + 5, lightning);
@@ -313,13 +356,15 @@ pub fn draw_weather_icon_animated(
                 buf.set_pixel(start_x + 3, start_y + 6, lightning);
                 buf.set_pixel(start_x + 2, start_y + 7, lightning);
             } else {
-                buf.set_pixel(start_x + 2, start_y + 5, rain_blue);
-                buf.set_pixel(start_x + 5, start_y + 6, rain_blue);
+                // Two rain drops falling 1px between the pre-strike frames
+                let f = frame as i32;
+                buf.set_pixel(start_x + 2, start_y + 5 + f, rain_blue);
+                buf.set_pixel(start_x + 5, start_y + 4 + f, rain_blue);
             }
         }
 
         WeatherCondition::Snow => {
-            // Cloud + snowflakes swaying at 1fps
+            // Cloud + snowflakes swaying at 2fps
             for x in 2..=5 {
                 buf.set_pixel(start_x + x, start_y + 1, cloud_white);
             }
@@ -329,11 +374,14 @@ pub fn draw_weather_icon_animated(
             for x in 0..=7 {
                 buf.set_pixel(start_x + x, start_y + 3, cloud_shadow);
             }
-            let drift = (tick % 2) as i32;
-            buf.set_pixel(start_x + 1 + drift, start_y + 5, snow_white);
-            buf.set_pixel(start_x + 4 - drift, start_y + 6, cyan);
-            buf.set_pixel(start_x + 6 + drift, start_y + 5, snow_white);
-            buf.set_pixel(start_x + 2, start_y + 7, cyan);
+            // Flakes fall through rows 5..7, staggered, swaying 1px as they fall (3 frames)
+            let step = (tick % 3) as i32;
+            let flakes = [(1, 0, snow_white), (4, 1, cyan), (6, 2, snow_white)];
+            for &(x, phase, color) in &flakes {
+                let fall = (step + phase) % 3;
+                let sway = if fall == 1 { 1 } else { 0 };
+                buf.set_pixel(start_x + x + sway, start_y + 5 + fall, color);
+            }
         }
     }
 }
