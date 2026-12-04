@@ -32,13 +32,19 @@ pub fn spawn_setup_button_task(pin: Gpio9, wifi_mgr: Arc<WifiManager>) -> anyhow
                 let since = *pressed_since.get_or_insert_with(Instant::now);
                 if !fired && since.elapsed() >= hold {
                     fired = true; // One trigger per press; release before the next.
-                    info!("🔘 BOOT button held for {}s: starting setup hotspot", SETUP_BUTTON_HOLD_SECS);
+                    info!(
+                        "🔘 BOOT button held for {}s: starting setup hotspot",
+                        SETUP_BUTTON_HOLD_SECS
+                    );
                     if let Err(e) = wifi_mgr.start_setup_window() {
                         warn!("Could not start setup hotspot: {}", e);
                     }
                 }
             }
         })?;
-    info!("🔘 Hold the BOOT button (GPIO9) for {}s to start the setup hotspot", SETUP_BUTTON_HOLD_SECS);
+    info!(
+        "🔘 Hold the BOOT button (GPIO9) for {}s to start the setup hotspot",
+        SETUP_BUTTON_HOLD_SECS
+    );
     Ok(())
 }

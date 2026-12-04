@@ -292,7 +292,8 @@ mod tests {
         let midday = 1792494000i64;
         let local_epoch = midday + utc_offset as i64;
         let utc_day_start = local_epoch - local_epoch.rem_euclid(86400);
-        let (_, set_min) = calculate_sunrise_sunset(london_lat, london_lon, utc_day_start + 43200).unwrap();
+        let (_, set_min) =
+            calculate_sunrise_sunset(london_lat, london_lon, utc_day_start + 43200).unwrap();
         let set_epoch = utc_day_start + (set_min * 60.0).round() as i64;
 
         // 49 minutes before sunset -> "49 min"
@@ -312,10 +313,18 @@ mod tests {
     fn test_sunset_time_is_local_not_shifted_by_offset() {
         // London 2026-10-20 12:00 BST: sunset is ~17:57 BST (16:57 UTC).
         let (_, label) = get_next_sun_event(51.5074, -0.1278, 1792494000, 3600);
-        assert!(label.starts_with("17:"), "expected ~17:5x BST, got {}", label);
+        assert!(
+            label.starts_with("17:"),
+            "expected ~17:5x BST, got {}",
+            label
+        );
 
         // Same instant viewed with UTC offset 0 should show ~16:5x.
         let (_, label_utc) = get_next_sun_event(51.5074, -0.1278, 1792494000, 0);
-        assert!(label_utc.starts_with("16:"), "expected ~16:5x UTC, got {}", label_utc);
+        assert!(
+            label_utc.starts_with("16:"),
+            "expected ~16:5x UTC, got {}",
+            label_utc
+        );
     }
 }

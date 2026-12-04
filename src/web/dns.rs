@@ -1,8 +1,8 @@
+use log::*;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use log::*;
 
 pub struct DnsCaptiveServer {
     running: Arc<AtomicBool>,
@@ -16,7 +16,10 @@ impl DnsCaptiveServer {
         let running = Arc::new(AtomicBool::new(true));
         let running_clone = running.clone();
 
-        info!("Captive DNS server started on UDP 0.0.0.0:53 (redirecting to {})", target_ip);
+        info!(
+            "Captive DNS server started on UDP 0.0.0.0:53 (redirecting to {})",
+            target_ip
+        );
 
         std::thread::Builder::new()
             .name("captive_dns".into())
@@ -32,11 +35,16 @@ impl DnsCaptiveServer {
                             if size < 12 {
                                 continue;
                             }
-                            if let Some(resp_len) = build_dns_response(&query_buf[..size], &mut resp_buf, &ip_octets) {
+                            if let Some(resp_len) =
+                                build_dns_response(&query_buf[..size], &mut resp_buf, &ip_octets)
+                            {
                                 let _ = socket.send_to(&resp_buf[..resp_len], src);
                             }
                         }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                        Err(ref e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                || e.kind() == std::io::ErrorKind::TimedOut =>
+                        {
                             // Timeout: continue loop to inspect running flag
                         }
                         Err(e) => {

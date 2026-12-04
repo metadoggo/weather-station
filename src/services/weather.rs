@@ -128,7 +128,11 @@ pub fn fallback_utc_offset(timezone: &str, epoch_sec: i64) -> Option<i32> {
             };
             let start = last_sunday(3) * 86400 + 3600;
             let end = last_sunday(10) * 86400 + 3600;
-            Some(if epoch_sec >= start && epoch_sec < end { 3600 } else { 0 })
+            Some(if epoch_sec >= start && epoch_sec < end {
+                3600
+            } else {
+                0
+            })
         }
         _ => None,
     }
@@ -311,7 +315,8 @@ pub fn fetch_weather(loc: &GeoLocation) -> anyhow::Result<WeatherData> {
     // 1. Check in-memory cache: return cached forecast if fetched within the last 1 minute for the same coordinates
     if let Ok(guard) = WEATHER_CACHE.lock() {
         if let Some((fetched_at, cached_lat, cached_lon, ref cached)) = *guard {
-            let same_loc = (cached_lat - loc.lat).abs() < 1e-4 && (cached_lon - loc.lon).abs() < 1e-4;
+            let same_loc =
+                (cached_lat - loc.lat).abs() < 1e-4 && (cached_lon - loc.lon).abs() < 1e-4;
             let elapsed = fetched_at.elapsed();
             if same_loc && elapsed < WEATHER_CACHE_TTL {
                 info!(

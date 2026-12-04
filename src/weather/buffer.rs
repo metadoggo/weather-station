@@ -58,7 +58,6 @@ impl MatrixBuffer {
         }
     }
 
-
     pub fn draw_vline(&mut self, x: i32, y0: i32, y1: i32, color: Rgb888) {
         let (min_y, max_y) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
         for y in min_y..=max_y {
@@ -105,4 +104,3 @@ impl MatrixBuffer {
         }
     }
 }
-

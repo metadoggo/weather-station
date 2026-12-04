@@ -37,8 +37,7 @@ impl ExponentialBackoff {
         let delay_to_wait = self.current_delay;
 
         // Double delay for next attempt: current * 2, capped at max_delay
-        let next_millis = (self.current_delay.as_millis() as u64)
-            .saturating_mul(2);
+        let next_millis = (self.current_delay.as_millis() as u64).saturating_mul(2);
         self.current_delay = Duration::from_millis(next_millis).min(self.max_delay);
 
         delay_to_wait
@@ -55,7 +54,6 @@ impl ExponentialBackoff {
         self.failures
     }
 }
-
 
 #[cfg(test)]
 mod tests {

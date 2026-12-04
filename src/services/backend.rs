@@ -104,9 +104,8 @@ impl BackendSyncService {
 
                     let wait_dur = match serde_json::to_string(&req)
                         .map_err(anyhow::Error::from)
-                        .and_then(|body| {
-                            http_post_json(&url, Some(&cfg.api_key), &body)
-                        }) {
+                        .and_then(|body| http_post_json(&url, Some(&cfg.api_key), &body))
+                    {
                         Ok(_) => {
                             backoff.success();
                             wifi_hb.set_last_backend_error(None);
@@ -125,7 +124,9 @@ impl BackendSyncService {
                                      the station the API key was issued for.",
                                     cfg.station_id.as_deref().unwrap_or("")
                                 ),
-                                Some(code) => format!("Backend heartbeat failed with HTTP {}", code),
+                                Some(code) => {
+                                    format!("Backend heartbeat failed with HTTP {}", code)
+                                }
                                 None => format!("Backend heartbeat failed: {}", e),
                             };
                             if matches!(status, Some(401) | Some(403)) {
@@ -140,9 +141,7 @@ impl BackendSyncService {
 
                     let (lock, cvar) = &*wakeup_hb;
                     let guard = lock.lock().unwrap();
-                    let (mut g, _) = cvar
-                        .wait_timeout_while(guard, wait_dur, |w| !*w)
-                        .unwrap();
+                    let (mut g, _) = cvar.wait_timeout_while(guard, wait_dur, |w| !*w).unwrap();
                     *g = false;
                 }
             })?;

@@ -1,6 +1,6 @@
+use log::*;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use log::*;
 
 #[derive(Debug)]
 pub struct NetworkState {

@@ -1,6 +1,6 @@
-use embedded_graphics::pixelcolor::Rgb888;
 use super::buffer::MatrixBuffer;
 use super::font::{draw_text, draw_text_centered};
+use embedded_graphics::pixelcolor::Rgb888;
 
 pub fn render_setup_screen(
     buf: &mut MatrixBuffer,

@@ -20,8 +20,6 @@ pub struct TomorrowSchoolSummary {
     pub dominant_condition: WeatherCondition,
 }
 
-
-
 /// Dim placeholder colour for "--" when no forecast data is available.
 const NO_DATA_COLOR: Rgb888 = Rgb888::new(50, 75, 100);
 

@@ -35,7 +35,10 @@ fn sync_system_time_from_http_date(date_str: &str) {
     let months = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let month = match months.iter().position(|&m| m.eq_ignore_ascii_case(parts[2])) {
+    let month = match months
+        .iter()
+        .position(|&m| m.eq_ignore_ascii_case(parts[2]))
+    {
         Some(idx) => (idx + 1) as i64,
         None => return,
     };
@@ -244,7 +247,8 @@ pub fn http_get(url: &str) -> anyhow::Result<String> {
     }
 
     if status_code < 200 || status_code >= 300 {
-        let body_preview = String::from_utf8_lossy(&ctx.body[..ctx.body.len().min(120)]).to_string();
+        let body_preview =
+            String::from_utf8_lossy(&ctx.body[..ctx.body.len().min(120)]).to_string();
         unsafe {
             esp_idf_sys::esp_http_client_cleanup(client);
         }
@@ -373,7 +377,8 @@ pub fn http_post_json(
     }
 
     if status_code < 200 || status_code >= 300 {
-        let body_preview = String::from_utf8_lossy(&ctx.body[..ctx.body.len().min(160)]).to_string();
+        let body_preview =
+            String::from_utf8_lossy(&ctx.body[..ctx.body.len().min(160)]).to_string();
         return Err(HttpStatusError {
             url: url.to_string(),
             status: status_code,
@@ -383,7 +388,11 @@ pub fn http_post_json(
     }
 
     if ctx.truncated {
-        anyhow::bail!("HTTP POST {} response exceeded {} bytes", url, MAX_POST_BODY);
+        anyhow::bail!(
+            "HTTP POST {} response exceeded {} bytes",
+            url,
+            MAX_POST_BODY
+        );
     }
 
     Ok(String::from_utf8(ctx.body)?)

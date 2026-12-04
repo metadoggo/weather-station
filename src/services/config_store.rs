@@ -165,9 +165,17 @@ impl StationConfig {
                 return Err("Backend URL must include a host name.".to_string());
             }
         }
-        check_len(normalized_url.as_deref(), MAX_BACKEND_URL_LEN, "Backend URL")?;
+        check_len(
+            normalized_url.as_deref(),
+            MAX_BACKEND_URL_LEN,
+            "Backend URL",
+        )?;
         let normalized_key = normalize_optional_str(backend_api_key);
-        check_len(normalized_key.as_deref(), MAX_API_KEY_LEN, "Station API key")?;
+        check_len(
+            normalized_key.as_deref(),
+            MAX_API_KEY_LEN,
+            "Station API key",
+        )?;
         let normalized_station_id = normalize_optional_str(station_id);
         if let Some(ref id) = normalized_station_id {
             if !is_valid_station_id(id) {
@@ -205,7 +213,10 @@ impl StationConfig {
         GeoLocation {
             lat: self.lat.unwrap_or(DEFAULT_LATITUDE),
             lon: self.lon.unwrap_or(DEFAULT_LONGITUDE),
-            city: self.city.clone().unwrap_or_else(|| DEFAULT_CITY.to_string()),
+            city: self
+                .city
+                .clone()
+                .unwrap_or_else(|| DEFAULT_CITY.to_string()),
             timezone: self
                 .timezone
                 .clone()
@@ -411,7 +422,9 @@ mod tests {
     #[test]
     fn test_apply_wifi_preserves_other_sections_and_rejects_empty_ssid() {
         let mut cfg = sample_config();
-        assert!(cfg.apply_wifi("   ".to_string(), "pass".to_string()).is_err());
+        assert!(cfg
+            .apply_wifi("   ".to_string(), "pass".to_string())
+            .is_err());
 
         cfg.apply_wifi("  OfficeNet  ".to_string(), "  keep spaces ".to_string())
             .unwrap();

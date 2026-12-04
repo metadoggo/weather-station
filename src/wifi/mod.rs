@@ -1,21 +1,18 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, Instant};
 use esp_idf_hal::modem::Modem;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{
-    AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration,
-    EspWifi,
+    AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi,
 };
 use log::*;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use crate::config::*;
 use crate::services::backend::BackendSyncService;
-use crate::services::config_store::{
-    BackendConfig, ConfigLoadError, ConfigStore, StationConfig,
-};
+use crate::services::config_store::{BackendConfig, ConfigLoadError, ConfigStore, StationConfig};
 use crate::services::geo::{resolve_location, GeoLocation};
 use crate::services::network_controller::NetworkActivityController;
 use crate::web::dns::DnsCaptiveServer;
@@ -43,7 +40,8 @@ const PORTAL_WIFI_LOCK_WAIT: Duration = Duration::from_secs(3);
 /// Upper bound for a background (non-blocking) reconnect attempt: association + DHCP.
 const BG_RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
-const WIFI_BUSY_MSG: &str = "Wi-Fi is busy (reconnecting or applying settings). Please retry in a few seconds.";
+const WIFI_BUSY_MSG: &str =
+    "Wi-Fi is busy (reconnecting or applying settings). Please retry in a few seconds.";
 
 pub struct WifiManager {
     wifi: Arc<Mutex<BlockingWifi<EspWifi<'static>>>>,
@@ -93,11 +91,16 @@ fn client_configuration(cfg: &StationConfig) -> ClientConfiguration {
 }
 
 fn captive_dns_ip() -> std::net::Ipv4Addr {
-    AP_IP.parse().unwrap_or(std::net::Ipv4Addr::new(192, 168, 71, 1))
+    AP_IP
+        .parse()
+        .unwrap_or(std::net::Ipv4Addr::new(192, 168, 71, 1))
 }
 
 fn config_has_ap(conf: &Configuration) -> bool {
-    matches!(conf, Configuration::AccessPoint(_) | Configuration::Mixed(_, _))
+    matches!(
+        conf,
+        Configuration::AccessPoint(_) | Configuration::Mixed(_, _)
+    )
 }
 
 /// Waits up to `wait` for the mutex instead of blocking indefinitely (used by portal requests so the
@@ -172,7 +175,10 @@ impl WifiManager {
         let mut connected = false;
 
         if let Some(cfg) = initial_cfg.as_ref().filter(|c| !c.wifi_ssid.is_empty()) {
-            info!("Attempting station connection to saved SSID '{}'...", cfg.wifi_ssid);
+            info!(
+                "Attempting station connection to saved SSID '{}'...",
+                cfg.wifi_ssid
+            );
 
             let client_config = client_configuration(cfg);
 
@@ -500,7 +506,10 @@ impl WifiManager {
             let grace = Instant::now() + Duration::from_secs(SETUP_AP_SAVE_GRACE_SECS);
             if grace < *end {
                 *end = grace;
-                info!("Settings saved; setup hotspot closes in {}s", SETUP_AP_SAVE_GRACE_SECS);
+                info!(
+                    "Settings saved; setup hotspot closes in {}s",
+                    SETUP_AP_SAVE_GRACE_SECS
+                );
             }
         }
     }
@@ -579,7 +588,10 @@ impl WifiManager {
     }
 
     pub fn connect_new_credentials(&self, new_cfg: &StationConfig) -> Result<String, String> {
-        info!("Received new Wi-Fi credentials from Web UI: SSID='{}'", new_cfg.wifi_ssid);
+        info!(
+            "Received new Wi-Fi credentials from Web UI: SSID='{}'",
+            new_cfg.wifi_ssid
+        );
 
         let ap_config = ap_configuration(&self.ap_pass);
         let client_config = client_configuration(new_cfg);
@@ -613,14 +625,21 @@ impl WifiManager {
                 .map_err(|e| format!("Could not connect to '{}': {:?}", new_cfg.wifi_ssid, e))?;
             wifi.wait_netif_up()
                 .map_err(|e| format!("DHCP timeout on '{}': {:?}", new_cfg.wifi_ssid, e))?;
-            let ip_info = wifi.wifi().sta_netif().get_ip_info().map_err(|e| format!("{:?}", e))?;
+            let ip_info = wifi
+                .wifi()
+                .sta_netif()
+                .get_ip_info()
+                .map_err(|e| format!("{:?}", e))?;
             Ok(ip_info.ip.to_string())
         })();
 
         let ip_str = match test_result {
             Ok(ip) => ip,
             Err(err) => {
-                warn!("New Wi-Fi credentials failed ({}); restoring previous configuration", err);
+                warn!(
+                    "New Wi-Fi credentials failed ({}); restoring previous configuration",
+                    err
+                );
                 let _ = wifi.disconnect();
                 let restored_has_ap = match prev_conf.as_ref() {
                     Some(conf) => {
@@ -648,7 +667,10 @@ impl WifiManager {
                 return Err(err);
             }
         };
-        info!("Successfully connected to new Wi-Fi '{}'! Assigned IP: {}", new_cfg.wifi_ssid, ip_str);
+        info!(
+            "Successfully connected to new Wi-Fi '{}'! Assigned IP: {}",
+            new_cfg.wifi_ssid, ip_str
+        );
 
         // Save new configuration to NVS
         if let Err(e) = self.config_store.lock().unwrap().save(new_cfg) {
@@ -749,7 +771,12 @@ impl WifiManager {
             let mut store = self.config_store.lock().unwrap();
             let mut cfg = store
                 .try_load()
-                .map_err(|e| format!("Could not read saved settings ({}); not overwriting them.", e))?
+                .map_err(|e| {
+                    format!(
+                        "Could not read saved settings ({}); not overwriting them.",
+                        e
+                    )
+                })?
                 .unwrap_or_default();
             cfg.apply_location(city, lat, lon, timezone)?;
             store
@@ -782,7 +809,12 @@ impl WifiManager {
             let mut store = self.config_store.lock().unwrap();
             let mut cfg = store
                 .try_load()
-                .map_err(|e| format!("Could not read saved settings ({}); not overwriting them.", e))?
+                .map_err(|e| {
+                    format!(
+                        "Could not read saved settings ({}); not overwriting them.",
+                        e
+                    )
+                })?
                 .unwrap_or_default();
             cfg.apply_backend(backend_url, backend_api_key, station_id)?;
             store

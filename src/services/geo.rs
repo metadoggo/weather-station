@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use log::*;
+use serde::{Deserialize, Serialize};
 
 use crate::config::*;
 use crate::services::config_store::StationConfig;

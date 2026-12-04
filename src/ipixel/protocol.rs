@@ -21,26 +21,26 @@ pub fn make_query_time_cmd(hour: u8, min: u8, sec: u8) -> [u8; 8] {
 /// into physical matrix resolution (width, height).
 pub fn decode_led_type(byte: u8) -> Option<(usize, usize)> {
     match byte {
-        128 => Some((64, 64)),   // 0x80 -> Type 0 (64x64)
-        129 => Some((32, 32)),   // 0x81 -> Type 2 (32x32)
-        130 => Some((32, 16)),   // 0x82 -> Type 4 (32x16)
-        131 => Some((64, 16)),   // 0x83 -> Type 3 (64x16)
-        132 => Some((96, 16)),   // 0x84 -> Type 1 (96x16)
-        133 => Some((64, 20)),   // 0x85 -> Type 5 (64x20)
-        134 => Some((128, 32)),  // 0x86 -> Type 6 (128x32)
-        135 => Some((144, 16)),  // 0x87 -> Type 7 (144x16)
-        136 => Some((192, 16)),  // 0x88 -> Type 8 (192x16)
-        137 => Some((48, 24)),   // 0x89 -> Type 9 (48x24)
-        138 => Some((64, 32)),   // 0x8A -> Type 10 (64x32)
-        139 => Some((96, 32)),   // 0x8B -> Type 11 (96x32)
-        140 => Some((128, 32)),  // 0x8C -> Type 12 (128x32)
-        141 => Some((96, 32)),   // 0x8D -> Type 13 (96x32)
-        142 => Some((160, 32)),  // 0x8E -> Type 14 (160x32)
-        143 => Some((192, 32)),  // 0x8F -> Type 15 (192x32)
-        144 => Some((256, 32)),  // 0x90 -> Type 16 (256x32)
-        145 => Some((320, 32)),  // 0x91 -> Type 17 (320x32)
-        146 => Some((384, 32)),  // 0x92 -> Type 18 (384x32)
-        147 => Some((448, 32)),  // 0x93 -> Type 19 (448x32)
+        128 => Some((64, 64)),  // 0x80 -> Type 0 (64x64)
+        129 => Some((32, 32)),  // 0x81 -> Type 2 (32x32)
+        130 => Some((32, 16)),  // 0x82 -> Type 4 (32x16)
+        131 => Some((64, 16)),  // 0x83 -> Type 3 (64x16)
+        132 => Some((96, 16)),  // 0x84 -> Type 1 (96x16)
+        133 => Some((64, 20)),  // 0x85 -> Type 5 (64x20)
+        134 => Some((128, 32)), // 0x86 -> Type 6 (128x32)
+        135 => Some((144, 16)), // 0x87 -> Type 7 (144x16)
+        136 => Some((192, 16)), // 0x88 -> Type 8 (192x16)
+        137 => Some((48, 24)),  // 0x89 -> Type 9 (48x24)
+        138 => Some((64, 32)),  // 0x8A -> Type 10 (64x32)
+        139 => Some((96, 32)),  // 0x8B -> Type 11 (96x32)
+        140 => Some((128, 32)), // 0x8C -> Type 12 (128x32)
+        141 => Some((96, 32)),  // 0x8D -> Type 13 (96x32)
+        142 => Some((160, 32)), // 0x8E -> Type 14 (160x32)
+        143 => Some((192, 32)), // 0x8F -> Type 15 (192x32)
+        144 => Some((256, 32)), // 0x90 -> Type 16 (256x32)
+        145 => Some((320, 32)), // 0x91 -> Type 17 (320x32)
+        146 => Some((384, 32)), // 0x92 -> Type 18 (384x32)
+        147 => Some((448, 32)), // 0x93 -> Type 19 (448x32)
         // Also support zero-based indexes directly
         0 => Some((64, 64)),
         1 => Some((96, 16)),
@@ -162,20 +162,24 @@ fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height:
         Vec::new()
     };
 
-    let (prev_row, curr_row, candidate, best_filtered): (&mut [u8], &mut [u8], &mut [u8], &mut [u8]) =
-        if row_len <= STACK_ROW_CAP {
-            (
-                &mut stack_prev[..row_len],
-                &mut stack_curr[..row_len],
-                &mut stack_cand[..row_len],
-                &mut stack_best[..row_len],
-            )
-        } else {
-            let (a, rest) = heap_bufs.split_at_mut(row_len);
-            let (b, rest) = rest.split_at_mut(row_len);
-            let (c, d) = rest.split_at_mut(row_len);
-            (a, b, c, d)
-        };
+    let (prev_row, curr_row, candidate, best_filtered): (
+        &mut [u8],
+        &mut [u8],
+        &mut [u8],
+        &mut [u8],
+    ) = if row_len <= STACK_ROW_CAP {
+        (
+            &mut stack_prev[..row_len],
+            &mut stack_curr[..row_len],
+            &mut stack_cand[..row_len],
+            &mut stack_best[..row_len],
+        )
+    } else {
+        let (a, rest) = heap_bufs.split_at_mut(row_len);
+        let (b, rest) = rest.split_at_mut(row_len);
+        let (c, d) = rest.split_at_mut(row_len);
+        (a, b, c, d)
+    };
 
     for y in 0..height {
         if is_rgba {
@@ -201,7 +205,11 @@ fn apply_adaptive_png_filter(pixels: &[u8], is_rgba: bool, width: usize, height:
             for x in 0..row_len {
                 let a = if x >= BPP { curr_row[x - BPP] } else { 0 };
                 let b = if y > 0 { prev_row[x] } else { 0 };
-                let c = if y > 0 && x >= BPP { prev_row[x - BPP] } else { 0 };
+                let c = if y > 0 && x >= BPP {
+                    prev_row[x - BPP]
+                } else {
+                    0
+                };
 
                 let val = match f {
                     0 => curr_row[x],
@@ -244,7 +252,12 @@ pub fn encode_rgb_to_png(pixels: &[u8], width: usize, height: usize) -> anyhow::
     } else if pixels.len() == rgb_len {
         false
     } else {
-        anyhow::bail!("Invalid frame length: got {}, expected {} (RGB) or {} (RGBA)", pixels.len(), rgb_len, rgba_len);
+        anyhow::bail!(
+            "Invalid frame length: got {}, expected {} (RGB) or {} (RGBA)",
+            pixels.len(),
+            rgb_len,
+            rgba_len
+        );
     };
 
     let filtered = apply_adaptive_png_filter(pixels, is_rgba, width, height);

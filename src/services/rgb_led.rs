@@ -98,12 +98,7 @@ impl<'d> RgbLedDriver<'d> {
     /// Updates the LED state based on human presence and distance.
     /// When presence is inactive, LED is turned off.
     /// When presence is active, LED transitions from Red (0.2m) to Ice Blue (8.0m).
-    pub fn update_presence(
-        &mut self,
-        is_presence_active: bool,
-        dist_cm: u16,
-        brightness_pct: u8,
-    ) {
+    pub fn update_presence(&mut self, is_presence_active: bool, dist_cm: u16, brightness_pct: u8) {
         if !is_presence_active {
             self.set_rgb(0, 0, 0);
         } else {
