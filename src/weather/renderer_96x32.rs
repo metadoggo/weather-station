@@ -20,12 +20,9 @@ use super::types::{temp_color, CurrentInfo};
 ///     width = probability, height = amount) overlaid with WIND ARROW & SPEED (front, y: 24..28)
 /// Divider 2 (Col 48, y: 0..31)
 /// Forecast Columns (Cols 49..95): 10 hourly columns (next 10 hours, skipping the night window,
-/// e.g. 11pm -> 7am; labelled with the 12h hour, e.g. "7"), each a 1px left gap + 8px content box, shown as pages of 5 columns in
-/// fixed positions (Cols 49..95): hours 1-5, then 6-10, then back to the first page.
-/// Each page holds for `PAGE_HOLD_TICKS` frames, then every row band (see `ROW_BANDS`) rolls
-/// downward in place over `PAGE_ROLL_TICKS` frames: the current page slides out of the band's
-/// bottom while the next page slides in from its top, clipped to the band. All bands roll
-/// together, so taller bands move more px per frame.
+/// e.g. 11pm -> 7am; labelled with the 12h hour, e.g. "7"), each a 1px left gap + 8px content
+/// box, shown as 2 pages of 5 columns in fixed positions (Cols 49..95): hours 1-5, then 6-10.
+/// The display flips between the pages every `PAGE_HOLD_TICKS` frames.
 ///   Each column stacks: "tomorrow" marker (y: 0, an 8x1 line, only for tomorrow's hours),
 ///   label (y: 2..6), 8x8 icon (y: 8..15), temperature (y: 18..22),
 ///   precipitation bar (y: 24..31, bottom-anchored; width = probability, height = amount)
@@ -37,7 +34,7 @@ fn render_current_info_panel(
     chart_slots: &[ForecastSlot],
     tick: usize,
     scroll_tick: u32,
-    roll: PageRoll,
+    page: usize,
 ) {
     // No forecast data for the current hour: show "--" rather than invented values.
     let now_slot = now_slot.filter(|s| s.available);
@@ -140,9 +137,9 @@ fn render_current_info_panel(
     buf.draw_vline(DIVIDER_2_X, 0, 31, DIVIDER_COLOR);
 
     // =========================================================================
-    // FORECAST COLUMNS (Cols 49..95): next 10 hours, 5 per page, rolling down between pages
+    // FORECAST COLUMNS (Cols 49..95): next 10 hours, 5 per page, flipping between pages
     // =========================================================================
-    render_forecast_columns(buf, chart_slots, tick, scroll_tick, roll);
+    render_forecast_columns(buf, chart_slots, tick, scroll_tick, page);
 }
 
 const LEFT_CENTER_X: i32 = 15;
@@ -165,21 +162,8 @@ const PAGE_COUNT: usize = FORECAST_SLOTS / PAGE_COLS;
 const _: () = assert!(FORECAST_SLOTS % PAGE_COLS == 0, "pages must be full");
 /// The forecast window: everything right of divider 2 (Cols 49..95, 5 columns + 2px).
 const FORECAST_X: i32 = DIVIDER_2_X + 1;
-const FORECAST_W: i32 = 96 - FORECAST_X;
-/// Horizontal row bands of the forecast columns, `(y_start, y_end)`, top to bottom: marker +
-/// label, icon, temperature, precipitation bar + wind. Each band rolls between pages on its own,
-/// clipped to its rows.
-const ROW_BANDS: [(i32, i32); 4] = [
-    (0, ICON_Y),
-    (ICON_Y, TEMP_Y),
-    (TEMP_Y, WIND_Y),
-    (WIND_Y, 32),
-];
-/// Frames (one per `scroll_tick`, see `FRAME_INTERVAL_MS`) each page is shown fully, still.
+/// Frames (one per `scroll_tick`, see `FRAME_INTERVAL_MS`) each page is shown before flipping.
 const PAGE_HOLD_TICKS: u32 = 5;
-/// Frame steps a page roll takes: the bands move `height / PAGE_ROLL_TICKS` px per frame, so the
-/// next page has fully arrived `PAGE_ROLL_TICKS` frames after the hold ends.
-const PAGE_ROLL_TICKS: u32 = 3;
 
 /// "Tomorrow" marker: an 8x1 line across the top of the column's content box.
 const TOMORROW_Y: i32 = 0;
@@ -373,33 +357,9 @@ fn draw_forecast_column(
     draw_column_wind(buf, slot, x, scroll_tick);
 }
 
-/// Where the forecast pages are at a given frame: `page` is shown, rolling down towards the next
-/// page by `step` of `PAGE_ROLL_TICKS` steps (`step == 0`: `page` is shown fully, still).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PageRoll {
-    page: usize,
-    step: u32,
-}
-
-/// Page state at `scroll_tick`. Each page lasts `PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1` frames:
-/// `PAGE_HOLD_TICKS` still frames, then `PAGE_ROLL_TICKS - 1` part-rolled frames; the frame after
-/// that shows the next page fully (the roll's last step), starting its hold. Ticks are reduced
-/// modulo the full cycle first, so this never overflows.
-fn page_roll(scroll_tick: u32) -> PageRoll {
-    let period = PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1;
-    let t = scroll_tick % (period * PAGE_COUNT as u32);
-    let (page, t) = ((t / period) as usize, t % period);
-    PageRoll {
-        page,
-        step: t.saturating_sub(PAGE_HOLD_TICKS - 1),
-    }
-}
-
-/// How far (px) a band `band_h` tall has rolled down at `step` of `PAGE_ROLL_TICKS`: evenly
-/// spread, rounded, so a band 8px tall moves 3, 2, 3 px per frame.
-fn roll_offset_px(band_h: i32, step: u32) -> i32 {
-    let n = PAGE_ROLL_TICKS as i32;
-    (band_h * step as i32 * 2 + n) / (2 * n)
+/// Page shown at `scroll_tick`: flips to the next page every `PAGE_HOLD_TICKS` frames.
+fn page_at(scroll_tick: u32) -> usize {
+    (scroll_tick / PAGE_HOLD_TICKS) as usize % PAGE_COUNT
 }
 
 /// Draws page `page`'s 5 forecast columns in their fixed positions.
@@ -418,53 +378,22 @@ fn draw_page(
 }
 
 /// Renders the forecast columns (Cols 49..95), each a 1px blank gap + 8px content box, showing
-/// page `roll.page`. While rolling, each row band (see `ROW_BANDS`) is shifted down by its own
-/// `roll_offset_px`, clipped to the band: the current page's rows slide out of the band's
-/// bottom while the next page's slide in from its top. Only the window is written, so divider 2
-/// and the info panel are never touched.
+/// page `page`.
 fn render_forecast_columns(
     buf: &mut MatrixBuffer,
     chart_slots: &[ForecastSlot],
     tick: usize,
     scroll_tick: u32,
-    roll: PageRoll,
+    page: usize,
 ) {
-    let mut cur = MatrixBuffer::new(buf.width, buf.height);
-    draw_page(&mut cur, chart_slots, roll.page, tick, scroll_tick);
-    let mut next = MatrixBuffer::new(buf.width, buf.height);
-    if roll.step > 0 {
-        draw_page(
-            &mut next,
-            chart_slots,
-            (roll.page + 1) % PAGE_COUNT,
-            tick,
-            scroll_tick,
-        );
-    }
-
-    let x0 = FORECAST_X as usize;
-    let x1 = buf.width.min((FORECAST_X + FORECAST_W) as usize);
-    for &(y0, y1) in ROW_BANDS.iter() {
-        let off = roll_offset_px(y1 - y0, roll.step);
-        for y in y0.max(0)..y1.min(buf.height as i32) {
-            // Rows above the shifted current page show the bottom of the next page.
-            let (src, sy) = if y - y0 >= off {
-                (&cur, y - off)
-            } else {
-                (&next, y - off + (y1 - y0))
-            };
-            let (row, src_row) = (y as usize * buf.width, sy as usize * buf.width);
-            buf.pixels[(row + x0) * 3..(row + x1) * 3]
-                .copy_from_slice(&src.pixels[(src_row + x0) * 3..(src_row + x1) * 3]);
-        }
-    }
+    draw_page(buf, chart_slots, page, tick, scroll_tick);
 }
 
 /// Renders the weather station display for the 96x32 LED matrix:
 /// Current date, time, sunrise/sunset, current weather icon/temperature/wind,
-/// and the 10 hourly forecast columns, 5 per page, rolling down between pages.
-/// `tick` drives icon animation; `scroll_tick` (one step per frame) drives the page hold/roll
-/// (see `page_roll`), the wind arrow/speed alternation and text marquees.
+/// and the 10 hourly forecast columns, 5 per page, flipping between pages.
+/// `tick` drives icon animation; `scroll_tick` (one step per frame) drives the page flip
+/// (see `page_at`), the wind arrow/speed alternation and text marquees.
 pub fn render_frame_96x32(
     buf: &mut MatrixBuffer,
     info: &CurrentInfo<'_>,
@@ -472,7 +401,7 @@ pub fn render_frame_96x32(
     tick: usize,
     scroll_tick: u32,
 ) {
-    render_frame_96x32_paged(buf, info, slots, tick, scroll_tick, page_roll(scroll_tick));
+    render_frame_96x32_paged(buf, info, slots, tick, scroll_tick, page_at(scroll_tick));
 }
 
 /// Forecast slots after the leading "NOW" slot, if present.
@@ -484,14 +413,14 @@ fn chart_slots_of(slots: &[ForecastSlot]) -> &[ForecastSlot] {
     }
 }
 
-/// `render_frame_96x32` with the forecast pages at an explicit `roll` state.
+/// `render_frame_96x32` showing an explicit forecast `page`.
 fn render_frame_96x32_paged(
     buf: &mut MatrixBuffer,
     info: &CurrentInfo<'_>,
     slots: &[ForecastSlot],
     tick: usize,
     scroll_tick: u32,
-    roll: PageRoll,
+    page: usize,
 ) {
     buf.clear();
 
@@ -500,7 +429,7 @@ fn render_frame_96x32_paged(
     // If slots contains slot 0 = "NOW", the forecast slots start at index 1
     let chart_slots = chart_slots_of(slots);
 
-    render_current_info_panel(buf, info, now_slot, chart_slots, tick, scroll_tick, roll);
+    render_current_info_panel(buf, info, now_slot, chart_slots, tick, scroll_tick, page);
 }
 
 #[cfg(test)]
@@ -714,18 +643,11 @@ mod tests {
         slots
     }
 
-    /// Renders with the forecast pages at `roll` (and `scroll_tick` = 0, so the wind phase and
-    /// marquees are fixed).
-    fn render_paged(slots: &[ForecastSlot], page: usize, step: u32) -> MatrixBuffer {
+    /// Renders showing forecast `page` (and `scroll_tick` = 0, so the wind phase and marquees
+    /// are fixed).
+    fn render_paged(slots: &[ForecastSlot], page: usize) -> MatrixBuffer {
         let mut buf = MatrixBuffer::new(96, 32);
-        render_frame_96x32_paged(
-            &mut buf,
-            &sample_info(),
-            slots,
-            0,
-            0,
-            PageRoll { page, step },
-        );
+        render_frame_96x32_paged(&mut buf, &sample_info(), slots, 0, 0, page);
         buf
     }
 
@@ -755,54 +677,22 @@ mod tests {
     }
 
     #[test]
-    fn test_page_roll_timeline() {
-        let r = |page, step| PageRoll { page, step };
-        // Page 1 held for 5 frames, rolling for 2 more; the 3rd roll step is page 2 arriving.
-        let want = [
-            r(0, 0),
-            r(0, 0),
-            r(0, 0),
-            r(0, 0),
-            r(0, 0),
-            r(0, 1),
-            r(0, 2),
-            r(1, 0),
-            r(1, 0),
-            r(1, 0),
-            r(1, 0),
-            r(1, 0),
-            r(1, 1),
-            r(1, 2),
-            r(0, 0),
-        ];
-        for (t, &w) in want.iter().enumerate() {
-            assert_eq!(page_roll(t as u32), w, "tick {}", t);
-        }
-        // Ticks wrapping around u32 never overflow.
-        let _ = page_roll(u32::MAX);
-    }
-
-    #[test]
-    fn test_roll_completes_over_3_frames_scaled_to_band_height() {
-        assert_eq!(PAGE_ROLL_TICKS, 3);
-        for &(y0, y1) in ROW_BANDS.iter() {
-            let h = y1 - y0;
-            let offs: Vec<_> = (0..=PAGE_ROLL_TICKS)
-                .map(|s| roll_offset_px(h, s))
-                .collect();
-            assert_eq!(offs[0], 0);
+    fn test_page_flips_every_hold() {
+        for t in 0..4 * PAGE_HOLD_TICKS * PAGE_COUNT as u32 {
             assert_eq!(
-                offs[PAGE_ROLL_TICKS as usize], h,
-                "band {}..{} done in 3 frames",
-                y0, y1
+                page_at(t),
+                (t / PAGE_HOLD_TICKS) as usize % PAGE_COUNT,
+                "tick {}",
+                t
             );
-            // Evenly spread: every frame moves, per-frame steps differ by at most 1px.
-            let steps: Vec<_> = offs.windows(2).map(|w| w[1] - w[0]).collect();
-            assert!(steps.iter().all(|&d| d > 0), "{:?}", steps);
-            assert!(steps.iter().max().unwrap() - steps.iter().min().unwrap() <= 1);
         }
-        // Taller bands move faster: 10px icon band vs 6px temperature band.
-        assert!(roll_offset_px(10, 1) > roll_offset_px(6, 1));
+        assert_eq!(page_at(0), 0);
+        assert_eq!(page_at(PAGE_HOLD_TICKS - 1), 0);
+        assert_eq!(page_at(PAGE_HOLD_TICKS), 1);
+        assert_eq!(page_at(2 * PAGE_HOLD_TICKS - 1), 1);
+        assert_eq!(page_at(2 * PAGE_HOLD_TICKS), 0);
+        // Ticks wrapping around u32 never overflow.
+        let _ = page_at(u32::MAX);
     }
 
     #[test]
@@ -810,7 +700,7 @@ mod tests {
         for slots in [distinct_slots(), night_skip_slots()] {
             let chart = &slots[1..];
             for page in 0..PAGE_COUNT {
-                let buf = render_paged(&slots, page, 0);
+                let buf = render_paged(&slots, page);
                 for c in 0..PAGE_COLS {
                     let j = page * PAGE_COLS + c;
                     let mut want = MatrixBuffer::new(96, 32);
@@ -825,53 +715,18 @@ mod tests {
                 }
             }
             // No blank columns: page 2's 5th column holds hour 10.
-            assert!(has_lit(&render_paged(&slots, 1, 0), col_box(4), 8..16));
+            assert!(has_lit(&render_paged(&slots, 1), col_box(4), 8..16));
         }
     }
 
     #[test]
-    fn test_bands_roll_down_in_place_clipped() {
-        for slots in [distinct_slots(), night_skip_slots()] {
-            for page in 0..PAGE_COUNT {
-                let cur = render_paged(&slots, page, 0);
-                let next = render_paged(&slots, (page + 1) % PAGE_COUNT, 0);
-                for step in 1..PAGE_ROLL_TICKS {
-                    let buf = render_paged(&slots, page, step);
-                    for &(y0, y1) in ROW_BANDS.iter() {
-                        let h = y1 - y0;
-                        let off = roll_offset_px(h, step);
-                        for y in y0..y1 {
-                            // Current page shifted down by `off`; the next page's bottom `off`
-                            // rows fill the top. Nothing crosses into another band.
-                            let (src, sy) = if y - y0 >= off {
-                                (&cur, y - off)
-                            } else {
-                                (&next, y - off + h)
-                            };
-                            assert_eq!(
-                                region_rows(&buf, 49..96, y as usize..y as usize + 1),
-                                region_rows(src, 49..96, sy as usize..sy as usize + 1),
-                                "page {} step {} y {}",
-                                page,
-                                step,
-                                y
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_frames_follow_page_roll() {
+    fn test_frames_follow_page_flip() {
         let slots = distinct_slots();
-        let period = PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1;
-        for t in 0..2 * period * PAGE_COUNT as u32 {
+        for t in 0..2 * PAGE_HOLD_TICKS * PAGE_COUNT as u32 {
             let mut buf = MatrixBuffer::new(96, 32);
             render_frame_96x32(&mut buf, &sample_info(), &slots, 0, t);
             let mut want = MatrixBuffer::new(96, 32);
-            render_frame_96x32_paged(&mut want, &sample_info(), &slots, 0, t, page_roll(t));
+            render_frame_96x32_paged(&mut want, &sample_info(), &slots, 0, t, page_at(t));
             assert_eq!(buf.pixels, want.pixels, "tick {}", t);
         }
     }
@@ -882,7 +737,7 @@ mod tests {
         let marker_rgb = [255, 215, 80];
         // 7am tomorrow (slot 6) is page 2, column 1: full 8x1 line on the top row, nothing on the
         // row below it or in the gaps beside it.
-        let buf = render_paged(&slots, 1, 0);
+        let buf = render_paged(&slots, 1);
         for x in col_box(1) {
             assert_eq!(pixel_at(&buf, x, 0), marker_rgb, "marker x {}", x);
             assert_eq!(pixel_at(&buf, x, 1), [0, 0, 0], "below marker x {}", x);
@@ -893,17 +748,17 @@ mod tests {
         assert!(!has_lit(&buf, col_box(0), 0..2));
 
         // Page 1: today's hours, no markers.
-        let buf = render_paged(&slots, 0, 0);
+        let buf = render_paged(&slots, 0);
         assert!(!has_lit(&buf, col_box(0), 0..2));
         assert!(!has_lit(&buf, col_box(1), 0..2));
     }
 
     #[test]
-    fn test_info_panel_and_divider_stay_put_while_rolling() {
+    fn test_info_panel_and_divider_stay_put_while_flipping() {
         for slots in [distinct_slots(), night_skip_slots()] {
             let mut start = MatrixBuffer::new(96, 32);
             render_frame_96x32(&mut start, &sample_info(), &slots, 0, 0);
-            for t in 0..2 * (PAGE_HOLD_TICKS + PAGE_ROLL_TICKS) * PAGE_COUNT as u32 {
+            for t in 0..2 * PAGE_HOLD_TICKS * PAGE_COUNT as u32 {
                 let mut buf = MatrixBuffer::new(96, 32);
                 render_frame_96x32(&mut buf, &sample_info(), &slots, 0, t);
                 assert_eq!(
@@ -1029,14 +884,7 @@ mod tests {
         // Page held still so only the wind phase (driven by `scroll_tick`) changes.
         let wind_px = |scroll_tick: u32| -> Vec<bool> {
             let mut buf = MatrixBuffer::new(96, 32);
-            render_frame_96x32_paged(
-                &mut buf,
-                &sample_info(),
-                &slots,
-                0,
-                scroll_tick,
-                PageRoll { page: 0, step: 0 },
-            );
+            render_frame_96x32_paged(&mut buf, &sample_info(), &slots, 0, scroll_tick, 0);
             col_box(0)
                 .flat_map(|x| (24..32).map(move |y| (x, y)))
                 .map(|(x, y)| pixel_at(&buf, x, y) == wind_rgb)
