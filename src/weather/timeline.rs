@@ -4,7 +4,7 @@ use crate::services::{HourlyForecast, WeatherData};
 
 #[derive(Debug, Clone)]
 pub struct ForecastSlot {
-    pub label: Rc<str>, // e.g. "NOW", "10", "7-9", "10-12"
+    pub label: Rc<str>, // e.g. "NOW", "10"
     pub hour: u8,
     pub is_tomorrow: bool,
     pub is_night: bool,
@@ -12,10 +12,6 @@ pub struct ForecastSlot {
     /// past its last day). `forecast` then only holds placeholder values and must not be shown.
     pub available: bool,
     pub forecast: HourlyForecast,
-}
-
-fn format_hour_range_label(start_hour: u8, end_hour: u8) -> Rc<str> {
-    format!("{}.{}", start_hour, end_hour).into()
 }
 
 fn is_night_hour(hour: u8, is_day: bool) -> bool {
@@ -196,29 +192,41 @@ pub fn select_timeline_slots(
     slots
 }
 
+/// Number of 1-hour forecast columns shown on the 96x32 station (after the "NOW" slot): two
+/// full pages of 5.
+pub const HOURLY_FORECAST_SLOTS: usize = 10;
+
+/// First hour after the skipped night window (12am..7am) on the 96x32 station.
+const NIGHT_END_HOUR: i32 = 7;
+
+/// Moves an absolute hour inside the night window (12am..7am) forward to 7am the same day.
+fn skip_night_hours(abs_h: i32) -> i32 {
+    if abs_h.rem_euclid(24) < NIGHT_END_HOUR {
+        abs_h.div_euclid(24) * 24 + NIGHT_END_HOUR
+    } else {
+        abs_h
+    }
+}
+
 /// Selects forecast slots for the 96x32 station:
 /// - Slot 0: Current timeslot ("NOW")
-/// - Slots 1..3: Next 3 individual 1-hour slots (starting 1 hour after current hour rounded to nearest hour)
-/// - Slots 4..5: Next two 3-hour consolidated slots. If a slot starts in the night window (>= 11pm or < 7am),
-///   it jumps to tomorrow morning (7-9am and 10-12pm).
-pub fn select_8h_forecast_slots(
+/// - Slot 1: the next hour (1 hour after the current hour rounded to the nearest hour), always shown
+///   as-is, even at night (e.g. 12am).
+/// - Slots 2..=10: the following 1-hour slots, skipping the night hours: anything from 12am up to
+///   (but excluding) `NIGHT_END_HOUR` jumps to `NIGHT_END_HOUR` (7am), so 11pm is followed by 7am.
+pub fn select_hourly_forecast_slots(
     weather: &WeatherData,
     current_hour: u8,
     current_min: u8,
 ) -> Vec<ForecastSlot> {
-    let mut slots = Vec::with_capacity(6);
-
-    // Slot 0: Always current timeslot ("NOW")
+    let mut slots = Vec::with_capacity(1 + HOURLY_FORECAST_SLOTS);
     slots.push(build_now_slot(weather, current_hour));
 
-    // Next 3 hours start 1 hour after current hour rounded to nearest hour:
-    // e.g. 5:01pm (17:01) -> round to 17 -> start at 18 (6pm)
-    // e.g. 5:30pm (17:30) -> round to 18 -> start at 19 (7pm)
-    let start_abs = compute_forecast_start_abs(current_hour, current_min);
-
-    // Slots 1..3: Next 3 consecutive 1-hour slots
-    for i in 0..3 {
-        let abs_h = start_abs + i;
+    let mut abs_h = compute_forecast_start_abs(current_hour, current_min);
+    for i in 0..HOURLY_FORECAST_SLOTS {
+        if i > 0 {
+            abs_h = skip_night_hours(abs_h + 1);
+        }
         let h = abs_h.rem_euclid(24) as u8;
         slots.push(build_slot_range(
             weather,
@@ -226,73 +234,6 @@ pub fn select_8h_forecast_slots(
             abs_h,
             h.to_string().into(),
         ));
-    }
-
-    // Slots 4 and 5:
-    // Slot 4 normally spans 3 hours starting after Slot 3 (start_abs + 3 ..= start_abs + 5)
-    // Slot 5 normally spans 3 hours starting after Slot 4 (start_abs + 6 ..= start_abs + 8)
-    let h4_start_abs = start_abs + 3;
-    let h4_end_abs = start_abs + 5;
-
-    let h5_start_abs = start_abs + 6;
-    let h5_end_abs = start_abs + 8;
-
-    // A slot is considered a night slot if it starts on or after 11pm (23:00)
-    // or starts before 7am (0..6)
-    let is_night_slot = |start: i32| -> bool {
-        let h = start.rem_euclid(24);
-        h >= 23 || h < 7
-    };
-
-    if is_night_slot(h4_start_abs) {
-        // If 4th slot hits night, jump to morning:
-        // Slot 4 forecasts 7am-9am
-        // Slot 5 forecasts 10am-12pm
-        let is_tom = start_abs >= 7;
-        let day_offset = if is_tom { 24 } else { 0 };
-        slots.push(build_slot_range(
-            weather,
-            day_offset + 7,
-            day_offset + 9,
-            format_hour_range_label(7, 9),
-        ));
-        slots.push(build_slot_range(
-            weather,
-            day_offset + 10,
-            day_offset + 12,
-            format_hour_range_label(10, 12),
-        ));
-    } else {
-        // Slot 4 starts before 11pm (normal daytime/evening slot)
-        let h4_s = h4_start_abs.rem_euclid(24) as u8;
-        let h4_e = h4_end_abs.rem_euclid(24) as u8;
-        slots.push(build_slot_range(
-            weather,
-            h4_start_abs,
-            h4_end_abs,
-            format_hour_range_label(h4_s, h4_e),
-        ));
-
-        if is_night_slot(h5_start_abs) {
-            // Slot 5 hits night -> forecast 7am-9am
-            let is_tom = h5_start_abs >= 7;
-            let day_offset = if is_tom { 24 } else { 0 };
-            slots.push(build_slot_range(
-                weather,
-                day_offset + 7,
-                day_offset + 9,
-                format_hour_range_label(7, 9),
-            ));
-        } else {
-            let h5_s = h5_start_abs.rem_euclid(24) as u8;
-            let h5_e = h5_end_abs.rem_euclid(24) as u8;
-            slots.push(build_slot_range(
-                weather,
-                h5_start_abs,
-                h5_end_abs,
-                format_hour_range_label(h5_s, h5_e),
-            ));
-        }
     }
 
     slots
@@ -303,94 +244,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_hour_conversions() {
-        assert_eq!(&*format_hour_range_label(7, 9), "7.9");
-        assert_eq!(&*format_hour_range_label(10, 12), "10.12");
-        assert_eq!(&*format_hour_range_label(14, 16), "14.16");
-        assert_eq!(&*format_hour_range_label(21, 23), "21.23");
-        assert_eq!(&*format_hour_range_label(22, 0), "22.0");
-    }
-
-    #[test]
-    fn test_select_8h_forecast_slots_rules() {
+    fn test_select_hourly_forecast_slots_rules() {
         let weather = WeatherData::test_fixture();
+        let labels = |s: &[ForecastSlot]| s.iter().map(|s| s.label.to_string()).collect::<Vec<_>>();
 
-        // 5:01pm (17:01) -> nearest 5pm -> starts at 6pm
-        // Col 1 = 6pm, Col 2 = 7pm, Col 3 = 8pm
-        // Col 4 starts at 9pm (before 11pm) -> 9.11
-        // Col 5 starts at 12am (night) -> 7.9 (tomorrow)
-        let s1 = select_8h_forecast_slots(&weather, 17, 1);
-        assert_eq!(s1.len(), 6);
-        assert_eq!(&*s1[0].label, "NOW");
-        assert_eq!(&*s1[1].label, "6");
-        assert_eq!(&*s1[2].label, "7");
-        assert_eq!(&*s1[3].label, "8");
-        assert_eq!(&*s1[4].label, "9.11");
-        assert!(!s1[4].is_tomorrow);
-        assert_eq!(&*s1[5].label, "7.9");
-        assert!(s1[5].is_tomorrow);
+        // 5:01pm (17:01) -> nearest 5pm -> starts at 6pm; after 11pm jumps to 7am tomorrow
+        let s1 = select_hourly_forecast_slots(&weather, 17, 1);
+        assert_eq!(s1.len(), 1 + HOURLY_FORECAST_SLOTS);
+        assert_eq!(
+            labels(&s1),
+            ["NOW", "18", "19", "20", "21", "22", "23", "7", "8", "9", "10"]
+        );
+        assert!(s1[..7].iter().all(|s| !s.is_tomorrow));
+        assert!(s1[7..].iter().all(|s| s.is_tomorrow));
 
         // 5:30pm (17:30) -> nearest 6pm -> starts at 7pm
-        // Col 1 = 7pm, Col 2 = 8pm, Col 3 = 9pm
-        // Col 4 starts at 10pm (before 11pm) -> 10.12
-        // Col 5 starts at 1am (night) -> 7.9 (tomorrow)
-        let s2 = select_8h_forecast_slots(&weather, 17, 30);
-        assert_eq!(&*s2[1].label, "7");
-        assert_eq!(&*s2[2].label, "8");
-        assert_eq!(&*s2[3].label, "9");
-        assert_eq!(&*s2[4].label, "10.12");
-        assert!(!s2[4].is_tomorrow);
-        assert_eq!(&*s2[5].label, "7.9");
-        assert!(s2[5].is_tomorrow);
+        let s2 = select_hourly_forecast_slots(&weather, 17, 30);
+        assert_eq!(&*s2[1].label, "19");
+        assert_eq!(&*s2[5].label, "23");
+        assert_eq!(&*s2[6].label, "7");
+        assert_eq!(&*s2[10].label, "11");
 
-        // 6:30pm (18:30) -> nearest 7pm -> starts at 8pm
-        // Col 1 = 8pm, Col 2 = 9pm, Col 3 = 10pm
-        // Col 4 starts at 11pm (night) -> jumps to 7.9 (tomorrow), Col 5 becomes 10.12 (tomorrow)
-        let s3 = select_8h_forecast_slots(&weather, 18, 30);
-        assert_eq!(&*s3[1].label, "8");
-        assert_eq!(&*s3[2].label, "9");
-        assert_eq!(&*s3[3].label, "10");
-        assert_eq!(&*s3[4].label, "7.9");
-        assert!(s3[4].is_tomorrow);
-        assert_eq!(&*s3[5].label, "10.12");
-        assert!(s3[5].is_tomorrow);
+        // 10:00pm -> next is 11pm (fixed), then 7am, 8am, ... tomorrow
+        let s3 = select_hourly_forecast_slots(&weather, 22, 0);
+        assert_eq!(
+            labels(&s3),
+            ["NOW", "23", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
+        );
+        assert!(!s3[1].is_tomorrow);
+        assert!(s3[2..].iter().all(|s| s.is_tomorrow));
 
-        // 11:15pm (23:15) -> nearest 11pm -> starts at 12am tomorrow
-        // Col 1 = 12am, Col 2 = 1am, Col 3 = 2am, Col 4 = 7.9, Col 5 = 10.12
-        let s4 = select_8h_forecast_slots(&weather, 23, 15);
-        assert_eq!(&*s4[1].label, "12");
-        assert_eq!(&*s4[2].label, "1");
-        assert_eq!(&*s4[3].label, "2");
-        assert_eq!(&*s4[4].label, "7.9");
-        assert!(s4[4].is_tomorrow);
-        assert_eq!(&*s4[5].label, "10.12");
-        assert!(s4[5].is_tomorrow);
+        // 11:00pm / 11:15pm -> next is 12am tomorrow (fixed, not skipped), then 7am, 8am, ...
+        for min in [0, 15] {
+            let s4 = select_hourly_forecast_slots(&weather, 23, min);
+            assert_eq!(
+                labels(&s4),
+                ["NOW", "0", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
+            );
+            assert!(s4[1..].iter().all(|s| s.is_tomorrow));
+        }
 
-        // 10:00am -> nearest 10am -> starts at 11am
-        // Col 1 = 11am, Col 2 = 12pm, Col 3 = 1pm, Col 4 = 14.16, Col 5 = 17.19
-        let s5 = select_8h_forecast_slots(&weather, 10, 0);
-        assert_eq!(&*s5[1].label, "11");
-        assert_eq!(&*s5[2].label, "12");
-        assert_eq!(&*s5[3].label, "13");
-        assert_eq!(&*s5[4].label, "14.16");
-        assert_eq!(&*s5[5].label, "17.19");
-        assert!(!s5[5].is_tomorrow);
-        assert!(s5.iter().all(|s| s.available));
+        // 11:30pm -> rounds to 12am -> next is 1am (fixed), then 7am, ...
+        let s5 = select_hourly_forecast_slots(&weather, 23, 30);
+        assert_eq!(&*s5[1].label, "1");
+        assert_eq!(&*s5[2].label, "7");
+        assert!(s5[1..].iter().all(|s| s.is_tomorrow));
+
+        // 2:00am -> next is 3am (fixed), then 7am the same day
+        let s6 = select_hourly_forecast_slots(&weather, 2, 0);
+        assert_eq!(
+            labels(&s6),
+            ["NOW", "3", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
+        );
+        assert!(s6.iter().all(|s| !s.is_tomorrow));
+
+        // 10:00am -> starts at 11am
+        let s4 = select_hourly_forecast_slots(&weather, 10, 0);
+        assert!(s4
+            .iter()
+            .skip(1)
+            .enumerate()
+            .all(|(i, s)| s.hour == 11 + i as u8));
+        assert!(s4.iter().all(|s| s.available));
     }
 
     #[test]
     fn test_slots_unavailable_without_forecast_data() {
         let mut weather = WeatherData::test_fixture();
         weather.hourly.clear();
-        let slots = select_8h_forecast_slots(&weather, 10, 0);
-        assert_eq!(slots.len(), 6);
+        let slots = select_hourly_forecast_slots(&weather, 10, 0);
+        assert_eq!(slots.len(), 1 + HOURLY_FORECAST_SLOTS);
         assert!(slots.iter().all(|s| !s.available));
 
         // Only today's entries left (e.g. after a one-day rollover): tomorrow slots are unavailable.
         let mut weather = WeatherData::test_fixture();
         weather.hourly.retain(|e| !e.is_tomorrow);
-        let slots = select_8h_forecast_slots(&weather, 18, 30);
+        // 18:30 -> starts at 20:00; slots 5.. (7am onwards) are tomorrow.
+        let slots = select_hourly_forecast_slots(&weather, 18, 30);
         assert!(slots[0].available);
-        assert!(!slots[4].available && slots[4].is_tomorrow);
+        assert!(slots[1..5].iter().all(|s| s.available && !s.is_tomorrow));
+        assert!(slots[5..].iter().all(|s| !s.available && s.is_tomorrow));
     }
 }

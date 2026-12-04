@@ -1,9 +1,9 @@
-use crate::services::WeatherData;
 use super::buffer::MatrixBuffer;
 use super::renderer_64x20::{render_frame_64x20, summarize_tomorrow_school_hours};
 use super::renderer_96x32::render_frame_96x32;
-use super::timeline::{select_8h_forecast_slots, select_timeline_slots};
+use super::timeline::{select_hourly_forecast_slots, select_timeline_slots};
 use super::types::CurrentInfo;
+use crate::services::WeatherData;
 
 /// Display styling targets supported by the adaptive renderer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,12 @@ pub struct AdaptiveRenderResult {
     pub screen_or_panel_name: &'static str,
 }
 
-/// Automatically selects and renders the appropriate display styling based on matrix dimensions
+/// Automatically selects and renders the appropriate display styling based on matrix dimensions.
+///
+/// `second_counter` ticks every 500ms of wall time (drives timed screen rotation);
+/// `anim_tick` advances once per frame actually delivered to the panel (drives animation and
+/// scrolling, so a slow BLE link slows motion down instead of skipping steps).
+#[allow(clippy::too_many_arguments)]
 pub fn render_adaptive(
     buffer: &mut MatrixBuffer,
     info: &CurrentInfo<'_>,
@@ -40,6 +45,7 @@ pub fn render_adaptive(
     current_hour: u8,
     minute: u8,
     second_counter: u32,
+    anim_tick: u32,
     is_presence_active: bool,
 ) -> AdaptiveRenderResult {
     let style = DisplayStyle::from_dimensions(buffer.width, buffer.height);
@@ -62,10 +68,9 @@ pub fn render_adaptive(
             }
         }
         DisplayStyle::Matrix96x32 => {
-            // `second_counter` ticks every 500ms: advance icon animation every tick (2fps).
-            let anim_tick = second_counter as usize;
-            let slots = select_8h_forecast_slots(weather, current_hour, minute);
-            render_frame_96x32(buffer, info, &slots, anim_tick, second_counter);
+            // One animation step and 1px of scroll per delivered frame.
+            let slots = select_hourly_forecast_slots(weather, current_hour, minute);
+            render_frame_96x32(buffer, info, &slots, anim_tick as usize, anim_tick);
             AdaptiveRenderResult {
                 style,
                 screen_or_panel_name: "Current Info",
@@ -80,11 +85,26 @@ mod tests {
 
     #[test]
     fn test_dimension_to_style_mapping() {
-        assert_eq!(DisplayStyle::from_dimensions(64, 20), DisplayStyle::Matrix64x20);
-        assert_eq!(DisplayStyle::from_dimensions(64, 16), DisplayStyle::Matrix64x20);
-        assert_eq!(DisplayStyle::from_dimensions(32, 16), DisplayStyle::Matrix64x20);
-        assert_eq!(DisplayStyle::from_dimensions(96, 32), DisplayStyle::Matrix96x32);
-        assert_eq!(DisplayStyle::from_dimensions(128, 32), DisplayStyle::Matrix96x32);
+        assert_eq!(
+            DisplayStyle::from_dimensions(64, 20),
+            DisplayStyle::Matrix64x20
+        );
+        assert_eq!(
+            DisplayStyle::from_dimensions(64, 16),
+            DisplayStyle::Matrix64x20
+        );
+        assert_eq!(
+            DisplayStyle::from_dimensions(32, 16),
+            DisplayStyle::Matrix64x20
+        );
+        assert_eq!(
+            DisplayStyle::from_dimensions(96, 32),
+            DisplayStyle::Matrix96x32
+        );
+        assert_eq!(
+            DisplayStyle::from_dimensions(128, 32),
+            DisplayStyle::Matrix96x32
+        );
     }
 
     #[test]
@@ -100,7 +120,7 @@ mod tests {
             next_sun_time_str: "17:50".to_string(),
         };
         let weather = WeatherData::test_fixture();
-        let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, true);
+        let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, 0, true);
         assert_eq!(result.style, DisplayStyle::Matrix64x20);
         assert_eq!(result.screen_or_panel_name, "Current Info");
         assert!(buf.pixels.iter().any(|&p| p > 0));
@@ -119,13 +139,13 @@ mod tests {
             next_sun_time_str: "17:50".to_string(),
         };
         let weather = WeatherData::test_fixture();
-        let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, true);
+        let result = render_adaptive(&mut buf, &info, &weather, 18, 20, 0, 0, true);
         assert_eq!(result.style, DisplayStyle::Matrix96x32);
         assert_eq!(result.screen_or_panel_name, "Current Info");
         assert!(buf.pixels.iter().any(|&p| p > 0));
 
         // Ensure no panel switching occurs at higher second_counter values
-        let result_later = render_adaptive(&mut buf, &info, &weather, 18, 20, 20, true);
+        let result_later = render_adaptive(&mut buf, &info, &weather, 18, 20, 20, 20, true);
         assert_eq!(result_later.style, DisplayStyle::Matrix96x32);
         assert_eq!(result_later.screen_or_panel_name, "Current Info");
     }

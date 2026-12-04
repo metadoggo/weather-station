@@ -3,27 +3,31 @@ use embedded_graphics::pixelcolor::Rgb888;
 use super::buffer::MatrixBuffer;
 use super::font::{draw_text, draw_text_centered_8x, draw_text_centered_arial_9px, text_width};
 use super::icons::{draw_sun_event_icon, draw_weather_icon_animated, draw_wind_arrow};
-use super::timeline::ForecastSlot;
+use super::timeline::{ForecastSlot, HOURLY_FORECAST_SLOTS};
 use super::types::{temp_color, CurrentInfo};
 
 /// Renders the main 96x32 weather stats & forecast display.
-/// Layout (51px info area + 45px forecast area):
+/// Layout (49px info area + 47px forecast area):
 /// Left Column (Cols 0..30, Center 15):
 ///   Row 1 (y: 2..6): DAY + DATE in 1x font, no month (e.g. "THU 3")
 ///   Row 2 (y: 11..19): TIME in 9px Arial font
 ///   Row 3 (y: 24..29): Sunrise / Sunset icon + time in 1x font (e.g. [^] "07:35")
 /// Divider 1 (Col 31, y: 0..31)
-/// Middle Column (Cols 32..49, Width 18, Center 41):
+/// Middle Column (Cols 32..47, Width 16, Center 40):
 ///   - Top (y: 2..9): 8x8 animated weather icon
 ///   - Middle (y: 13..20): TEMPERATURE in 8px Matrix Light 8X font
 ///   - Bottom (y: 24..31): 8x8 precipitation bar centered in the column (back, bottom-anchored;
 ///     width = probability, height = amount) overlaid with WIND ARROW & SPEED (front, y: 24..28)
-/// Divider 2 (Col 50, y: 0..31)
-/// Forecast Columns (Cols 51..95): 5 columns, each a 1px left gap + 8px content box:
-///   - Columns 0..2: next 3 individual hours, labelled with the 12h hour (e.g. "7")
-///   - Columns 3..4: following two 3-hour windows, labelled "start-end" in 12h (e.g. "5-7"),
-///     scrolling inside the 8px box when wider than it
-///   Each column stacks: label (y: 0..4), 8x8 icon (y: 6..13), temperature (y: 15..19),
+/// Divider 2 (Col 48, y: 0..31)
+/// Forecast Columns (Cols 49..95): 10 hourly columns (next 10 hours, skipping the night window,
+/// e.g. 11pm -> 7am; labelled with the 12h hour, e.g. "7"), each a 1px left gap + 8px content box, shown as pages of 5 columns in
+/// fixed positions (Cols 49..95): hours 1-5, then 6-10, then back to the first page.
+/// Each page holds for `PAGE_HOLD_TICKS` frames, then every row band (see `ROW_BANDS`) rolls
+/// downward in place over `PAGE_ROLL_TICKS` frames: the current page slides out of the band's
+/// bottom while the next page slides in from its top, clipped to the band. All bands roll
+/// together, so taller bands move more px per frame.
+///   Each column stacks: "tomorrow" marker (y: 0, an 8x1 line, only for tomorrow's hours),
+///   label (y: 2..6), 8x8 icon (y: 8..15), temperature (y: 18..22),
 ///   precipitation bar (y: 24..31, bottom-anchored; width = probability, height = amount)
 ///   overlaid with wind (y: 24..28), alternating between the direction arrow and the speed.
 fn render_current_info_panel(
@@ -33,6 +37,7 @@ fn render_current_info_panel(
     chart_slots: &[ForecastSlot],
     tick: usize,
     scroll_tick: u32,
+    roll: PageRoll,
 ) {
     // No forecast data for the current hour: show "--" rather than invented values.
     let now_slot = now_slot.filter(|s| s.available);
@@ -94,7 +99,7 @@ fn render_current_info_panel(
     buf.draw_vline(DIVIDER_1_X, 0, 31, DIVIDER_COLOR);
 
     // =========================================================================
-    // MIDDLE COLUMN (Cols 32..49, Center 41, full height y: 0..31)
+    // MIDDLE COLUMN (Cols 32..47, Center 40, full height y: 0..31)
     // =========================================================================
 
     if let Some(now) = now_slot {
@@ -135,42 +140,68 @@ fn render_current_info_panel(
     buf.draw_vline(DIVIDER_2_X, 0, 31, DIVIDER_COLOR);
 
     // =========================================================================
-    // FORECAST COLUMNS (Cols 51..95): next 3 hours + two 3-hour windows
+    // FORECAST COLUMNS (Cols 49..95): next 10 hours, 5 per page, rolling down between pages
     // =========================================================================
-    render_forecast_columns(buf, chart_slots, tick, scroll_tick);
+    render_forecast_columns(buf, chart_slots, tick, scroll_tick, roll);
 }
 
 const LEFT_CENTER_X: i32 = 15;
 const DIVIDER_1_X: i32 = 31;
-const MID_CENTER_X: i32 = 41;
-const DIVIDER_2_X: i32 = 50;
+const MID_CENTER_X: i32 = 40;
+const DIVIDER_2_X: i32 = 48;
 const DIVIDER_COLOR: Rgb888 = Rgb888::new(25, 40, 60);
 
-/// Forecast column geometry: column `i` has a blank gap at `FORECAST_X + i * COL_PITCH` and its
-/// 8px content box at `FORECAST_X + i * COL_PITCH + 1 ..= + COL_W`.
-const FORECAST_X: i32 = 51;
-const FORECAST_COLS: usize = 5;
-const HOURLY_COLS: usize = 3;
+/// Forecast column geometry: each column is a 1px blank gap followed by an 8px content box.
+/// On-screen column `c` has its gap at `FORECAST_X + c * COL_PITCH`.
 const COL_W: i32 = 8;
 const COL_PITCH: i32 = COL_W + 1;
 
-const LABEL_Y: i32 = 0;
-const ICON_Y: i32 = 6;
-const TEMP_Y: i32 = 16;
+/// Hourly forecast slots shown across all pages.
+const FORECAST_SLOTS: usize = HOURLY_FORECAST_SLOTS;
+/// On-screen forecast columns (one page).
+const PAGE_COLS: usize = 5;
+/// Pages of forecast columns; every page is full.
+const PAGE_COUNT: usize = FORECAST_SLOTS / PAGE_COLS;
+const _: () = assert!(FORECAST_SLOTS % PAGE_COLS == 0, "pages must be full");
+/// The forecast window: everything right of divider 2 (Cols 49..95, 5 columns + 2px).
+const FORECAST_X: i32 = DIVIDER_2_X + 1;
+const FORECAST_W: i32 = 96 - FORECAST_X;
+/// Horizontal row bands of the forecast columns, `(y_start, y_end)`, top to bottom: marker +
+/// label, icon, temperature, precipitation bar + wind. Each band rolls between pages on its own,
+/// clipped to its rows.
+const ROW_BANDS: [(i32, i32); 4] = [
+    (0, ICON_Y),
+    (ICON_Y, TEMP_Y),
+    (TEMP_Y, WIND_Y),
+    (WIND_Y, 32),
+];
+/// Frames (one per `scroll_tick`, see `FRAME_INTERVAL_MS`) each page is shown fully, still.
+const PAGE_HOLD_TICKS: u32 = 5;
+/// Frame steps a page roll takes: the bands move `height / PAGE_ROLL_TICKS` px per frame, so the
+/// next page has fully arrived `PAGE_ROLL_TICKS` frames after the hold ends.
+const PAGE_ROLL_TICKS: u32 = 3;
+
+/// "Tomorrow" marker: an 8x1 line across the top of the column's content box.
+const TOMORROW_Y: i32 = 0;
+const TOMORROW_COLOR: Rgb888 = Rgb888::new(255, 215, 80);
+const LABEL_Y: i32 = 2;
+const ICON_Y: i32 = 8;
+const TEMP_Y: i32 = 18;
 const BAR_BOTTOM_Y: i32 = 31;
 const BAR_MAX_H: i32 = 8;
 const WIND_Y: i32 = 24;
 const WIND_COLOR: Rgb888 = Rgb888::new(160, 215, 245);
-/// Forecast-column wind alternates arrow / speed every `WIND_PHASE_TICKS` (500ms each).
+/// Forecast-column wind alternates arrow / speed every `WIND_PHASE_TICKS` frames.
 const WIND_PHASE_TICKS: u32 = 4;
 
-/// Marquee timing (in `scroll_tick` units, 500ms each): hold the start of the label, then scroll
-/// 1px per tick through the label and a blank gap back to the start.
+/// Marquee timing for text wider than a column's 8px box (in `scroll_tick` units, one per frame):
+/// hold the start of the text, then scroll 1px per tick through it and a blank gap back to the start.
 const MARQUEE_HOLD_TICKS: i32 = 4;
 const MARQUEE_GAP: i32 = 4;
 
 /// Dim placeholder colour for "--" when no forecast data is available.
 const NO_DATA_COLOR: Rgb888 = Rgb888::new(50, 75, 100);
+const LABEL_COLOR: Rgb888 = Rgb888::new(255, 215, 80);
 
 fn to_12h(hour24: u8) -> u8 {
     let h = hour24 % 12;
@@ -181,21 +212,8 @@ fn to_12h(hour24: u8) -> u8 {
     }
 }
 
-fn format_mini_hour_label(slot: &ForecastSlot, is_range_row: bool) -> String {
-    if let Some((start_s, end_s)) = slot
-        .label
-        .split_once('.')
-        .or_else(|| slot.label.split_once('-'))
-    {
-        if let (Ok(start_h), Ok(end_h)) = (start_s.parse::<u8>(), end_s.parse::<u8>()) {
-            return format!("{}-{}", to_12h(start_h), to_12h(end_h));
-        }
-    }
-    if is_range_row {
-        format!("{}-{}", to_12h(slot.hour), to_12h((slot.hour + 2) % 24))
-    } else {
-        format!("{}", to_12h(slot.hour))
-    }
+fn format_mini_hour_label(slot: &ForecastSlot) -> String {
+    format!("{}", to_12h(slot.hour))
 }
 
 /// Horizontal scroll offset (px) of a marquee label of width `text_w` at `scroll_tick`.
@@ -312,55 +330,141 @@ fn draw_column_wind(buf: &mut MatrixBuffer, slot: &ForecastSlot, x: i32, scroll_
     }
 }
 
-/// Renders the 5 forecast columns (Cols 51..95), each a 1px blank gap + 8px content box.
-/// Slots 0..2 are the next 3 individual hours; slots 3..4 are the following 3-hour windows.
+/// Draws one forecast column whose 8px content box starts at `x` (`None` = no slot at all).
+fn draw_forecast_column(
+    buf: &mut MatrixBuffer,
+    slot: Option<&ForecastSlot>,
+    x: i32,
+    tick: usize,
+    scroll_tick: u32,
+) {
+    let Some(slot) = slot else {
+        draw_text(buf, "--", x + 1, TEMP_Y, NO_DATA_COLOR);
+        return;
+    };
+
+    // 1. "Tomorrow" marker + label (12h hour)
+    if slot.is_tomorrow {
+        buf.fill_rect(x, TOMORROW_Y, COL_W, 1, TOMORROW_COLOR);
+    }
+    let label = format_mini_hour_label(slot);
+    draw_text_marquee(buf, &label, x, LABEL_Y, COL_W, LABEL_COLOR, scroll_tick);
+
+    if !slot.available {
+        draw_text(buf, "--", x + 1, TEMP_Y, NO_DATA_COLOR);
+        return;
+    }
+
+    // 2. 8x8 weather icon
+    draw_weather_icon_animated(
+        buf,
+        x,
+        ICON_Y,
+        slot.forecast.condition(),
+        slot.is_night,
+        tick,
+    );
+
+    // 3. Temperature
+    draw_column_temp(buf, slot.forecast.temp_c, x, TEMP_Y);
+
+    // 4. Precipitation bar (back) overlaid with wind (front)
+    draw_precip_bar(buf, slot, x);
+    draw_column_wind(buf, slot, x, scroll_tick);
+}
+
+/// Where the forecast pages are at a given frame: `page` is shown, rolling down towards the next
+/// page by `step` of `PAGE_ROLL_TICKS` steps (`step == 0`: `page` is shown fully, still).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageRoll {
+    page: usize,
+    step: u32,
+}
+
+/// Page state at `scroll_tick`. Each page lasts `PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1` frames:
+/// `PAGE_HOLD_TICKS` still frames, then `PAGE_ROLL_TICKS - 1` part-rolled frames; the frame after
+/// that shows the next page fully (the roll's last step), starting its hold. Ticks are reduced
+/// modulo the full cycle first, so this never overflows.
+fn page_roll(scroll_tick: u32) -> PageRoll {
+    let period = PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1;
+    let t = scroll_tick % (period * PAGE_COUNT as u32);
+    let (page, t) = ((t / period) as usize, t % period);
+    PageRoll {
+        page,
+        step: t.saturating_sub(PAGE_HOLD_TICKS - 1),
+    }
+}
+
+/// How far (px) a band `band_h` tall has rolled down at `step` of `PAGE_ROLL_TICKS`: evenly
+/// spread, rounded, so a band 8px tall moves 3, 2, 3 px per frame.
+fn roll_offset_px(band_h: i32, step: u32) -> i32 {
+    let n = PAGE_ROLL_TICKS as i32;
+    (band_h * step as i32 * 2 + n) / (2 * n)
+}
+
+/// Draws page `page`'s 5 forecast columns in their fixed positions.
+fn draw_page(
+    buf: &mut MatrixBuffer,
+    chart_slots: &[ForecastSlot],
+    page: usize,
+    tick: usize,
+    scroll_tick: u32,
+) {
+    for c in 0..PAGE_COLS {
+        let j = page * PAGE_COLS + c;
+        let gap_x = FORECAST_X + c as i32 * COL_PITCH;
+        draw_forecast_column(buf, chart_slots.get(j), gap_x + 1, tick, scroll_tick);
+    }
+}
+
+/// Renders the forecast columns (Cols 49..95), each a 1px blank gap + 8px content box, showing
+/// page `roll.page`. While rolling, each row band (see `ROW_BANDS`) is shifted down by its own
+/// `roll_offset_px`, clipped to the band: the current page's rows slide out of the band's
+/// bottom while the next page's slide in from its top. Only the window is written, so divider 2
+/// and the info panel are never touched.
 fn render_forecast_columns(
     buf: &mut MatrixBuffer,
     chart_slots: &[ForecastSlot],
     tick: usize,
     scroll_tick: u32,
+    roll: PageRoll,
 ) {
-    let label_color = Rgb888::new(255, 215, 80);
-
-    for col in 0..FORECAST_COLS {
-        let x = FORECAST_X + col as i32 * COL_PITCH + 1;
-        let Some(slot) = chart_slots.get(col) else {
-            draw_text(buf, "--", x + 1, TEMP_Y, NO_DATA_COLOR);
-            continue;
-        };
-
-        // 1. Label: 12h hour, or "start-end" range (scrolls within the 8px box)
-        let label = format_mini_hour_label(slot, col >= HOURLY_COLS);
-        draw_text_marquee(buf, &label, x, LABEL_Y, COL_W, label_color, scroll_tick);
-
-        if !slot.available {
-            draw_text(buf, "--", x + 1, TEMP_Y, NO_DATA_COLOR);
-            continue;
-        }
-
-        // 2. 8x8 weather icon
-        draw_weather_icon_animated(
-            buf,
-            x,
-            ICON_Y,
-            slot.forecast.condition(),
-            slot.is_night,
+    let mut cur = MatrixBuffer::new(buf.width, buf.height);
+    draw_page(&mut cur, chart_slots, roll.page, tick, scroll_tick);
+    let mut next = MatrixBuffer::new(buf.width, buf.height);
+    if roll.step > 0 {
+        draw_page(
+            &mut next,
+            chart_slots,
+            (roll.page + 1) % PAGE_COUNT,
             tick,
+            scroll_tick,
         );
+    }
 
-        // 3. Temperature
-        draw_column_temp(buf, slot.forecast.temp_c, x, TEMP_Y);
-
-        // 4. Precipitation bar (back) overlaid with wind (front)
-        draw_precip_bar(buf, slot, x);
-        draw_column_wind(buf, slot, x, scroll_tick);
+    let x0 = FORECAST_X as usize;
+    let x1 = buf.width.min((FORECAST_X + FORECAST_W) as usize);
+    for &(y0, y1) in ROW_BANDS.iter() {
+        let off = roll_offset_px(y1 - y0, roll.step);
+        for y in y0.max(0)..y1.min(buf.height as i32) {
+            // Rows above the shifted current page show the bottom of the next page.
+            let (src, sy) = if y - y0 >= off {
+                (&cur, y - off)
+            } else {
+                (&next, y - off + (y1 - y0))
+            };
+            let (row, src_row) = (y as usize * buf.width, sy as usize * buf.width);
+            buf.pixels[(row + x0) * 3..(row + x1) * 3]
+                .copy_from_slice(&src.pixels[(src_row + x0) * 3..(src_row + x1) * 3]);
+        }
     }
 }
 
 /// Renders the weather station display for the 96x32 LED matrix:
 /// Current date, time, sunrise/sunset, current weather icon/temperature/wind,
-/// and the 5 forecast columns.
-/// `tick` drives icon animation; `scroll_tick` (one step per 500ms frame) drives label scrolling.
+/// and the 10 hourly forecast columns, 5 per page, rolling down between pages.
+/// `tick` drives icon animation; `scroll_tick` (one step per frame) drives the page hold/roll
+/// (see `page_roll`), the wind arrow/speed alternation and text marquees.
 pub fn render_frame_96x32(
     buf: &mut MatrixBuffer,
     info: &CurrentInfo<'_>,
@@ -368,25 +472,42 @@ pub fn render_frame_96x32(
     tick: usize,
     scroll_tick: u32,
 ) {
+    render_frame_96x32_paged(buf, info, slots, tick, scroll_tick, page_roll(scroll_tick));
+}
+
+/// Forecast slots after the leading "NOW" slot, if present.
+fn chart_slots_of(slots: &[ForecastSlot]) -> &[ForecastSlot] {
+    if slots.len() > 1 && &*slots[0].label == "NOW" {
+        &slots[1..]
+    } else {
+        slots
+    }
+}
+
+/// `render_frame_96x32` with the forecast pages at an explicit `roll` state.
+fn render_frame_96x32_paged(
+    buf: &mut MatrixBuffer,
+    info: &CurrentInfo<'_>,
+    slots: &[ForecastSlot],
+    tick: usize,
+    scroll_tick: u32,
+    roll: PageRoll,
+) {
     buf.clear();
 
     let now_slot = slots.first();
 
     // If slots contains slot 0 = "NOW", the forecast slots start at index 1
-    let chart_slots = if slots.len() > 1 && &*slots[0].label == "NOW" {
-        &slots[1..]
-    } else {
-        slots
-    };
+    let chart_slots = chart_slots_of(slots);
 
-    render_current_info_panel(buf, info, now_slot, chart_slots, tick, scroll_tick);
+    render_current_info_panel(buf, info, now_slot, chart_slots, tick, scroll_tick, roll);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::{HourlyForecast, WeatherData};
-    use crate::weather::timeline::select_8h_forecast_slots;
+    use crate::weather::timeline::select_hourly_forecast_slots;
     use embedded_graphics::prelude::RgbColor;
 
     fn pixel_at(buf: &MatrixBuffer, x: usize, y: usize) -> [u8; 3] {
@@ -443,29 +564,15 @@ mod tests {
         assert_eq!(to_12h(23), 11);
 
         assert_eq!(
-            format_mini_hour_label(&make_slot("0", 0, 10.0, 0, 0.0, 0), false),
+            format_mini_hour_label(&make_slot("0", 0, 10.0, 0, 0.0, 0)),
             "12"
         );
         assert_eq!(
-            format_mini_hour_label(&make_slot("13", 13, 10.0, 0, 0.0, 0), false),
+            format_mini_hour_label(&make_slot("13", 13, 10.0, 0, 0.0, 0)),
             "1"
         );
-        assert_eq!(
-            format_mini_hour_label(&make_slot("7.9", 7, 10.0, 0, 0.0, 0), true),
-            "7-9"
-        );
-        assert_eq!(
-            format_mini_hour_label(&make_slot("14.16", 14, 10.0, 0, 0.0, 0), true),
-            "2-4"
-        );
-        assert_eq!(
-            format_mini_hour_label(&make_slot("22.0", 22, 10.0, 0, 0.0, 0), true),
-            "10-12"
-        );
-        assert_eq!(
-            format_mini_hour_label(&make_slot("11.13", 11, 10.0, 0, 0.0, 0), true),
-            "11-1"
-        );
+        // Widest label ("12") still fits the 8px box, so hourly labels never marquee.
+        assert!(text_width("12") <= COL_W);
     }
 
     fn has_lit(buf: &MatrixBuffer, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> bool {
@@ -483,9 +590,15 @@ mod tests {
             .any(|y| xs.clone().any(|x| pixel_at(buf, x, y) == rgb))
     }
 
-    /// x range of forecast column `col`'s 8px content box.
+    /// x of the 1px blank gap before on-screen forecast column `col` (at scroll position 0):
+    /// the strip starts right after divider 2 (x 48).
+    fn col_gap(col: usize) -> usize {
+        49 + col * 9
+    }
+
+    /// x range of on-screen forecast column `col`'s 8px content box (at scroll position 0).
     fn col_box(col: usize) -> std::ops::Range<usize> {
-        let x = 51 + col * 9 + 1;
+        let x = col_gap(col) + 1;
         x..x + 8
     }
 
@@ -494,19 +607,19 @@ mod tests {
         let mut buf = MatrixBuffer::new(96, 32);
         let info = sample_info();
         let weather = WeatherData::test_fixture();
-        // 14:25 -> rounded 14 -> next 3h: 15, 16, 17; windows 18.20 (6-8), 21.23 (9-11)
-        let slots = select_8h_forecast_slots(&weather, 14, 25);
+        // 14:25 -> rounded 14 -> next 10h: 15..=0; columns 0..4 (15..19) visible at tick 0
+        let slots = select_hourly_forecast_slots(&weather, 14, 25);
 
         render_frame_96x32(&mut buf, &info, &slots, 0, 0);
 
         let divider_rgb = [25, 40, 60];
         for y in 0..32 {
             assert_eq!(pixel_at(&buf, 31, y), divider_rgb);
-            assert_eq!(pixel_at(&buf, 50, y), divider_rgb);
+            assert_eq!(pixel_at(&buf, 48, y), divider_rgb);
             // 1px blank left gap before each forecast column
             for col in 0..5 {
                 assert_eq!(
-                    pixel_at(&buf, 51 + col * 9, y),
+                    pixel_at(&buf, col_gap(col), y),
                     [0, 0, 0],
                     "gap col {} y {}",
                     col,
@@ -520,21 +633,27 @@ mod tests {
         assert!(has_lit(&buf, 0..31, 11..20), "time row");
         assert!(has_lit(&buf, 0..31, 24..30), "sun row");
 
-        // Middle column (x=32..50): icon, temp, wind
-        assert!(has_lit(&buf, 32..50, 2..10), "current icon");
-        assert!(has_lit(&buf, 32..50, 13..21), "current temp");
-        assert!(has_lit(&buf, 32..50, 24..29), "wind");
+        // Middle column (x=32..48): icon, temp, wind
+        assert!(has_lit(&buf, 32..48, 2..10), "current icon");
+        assert!(has_lit(&buf, 32..48, 13..21), "current temp");
+        assert!(has_lit(&buf, 32..48, 24..29), "wind");
 
         let label_rgb = [255, 215, 80];
         for col in 0..5 {
             let xs = col_box(col);
             assert!(
-                has_color(&buf, xs.clone(), 0..6, label_rgb),
+                has_color(&buf, xs.clone(), 2..8, label_rgb),
                 "label col {}",
                 col
             );
-            assert!(has_lit(&buf, xs.clone(), 6..14), "icon col {}", col);
-            assert!(has_lit(&buf, xs.clone(), 15..21), "temp col {}", col);
+            // Today's hours only (14:25 -> 3pm..11pm): no "tomorrow" marker on the top row.
+            assert!(
+                !has_lit(&buf, xs.clone(), 0..2),
+                "no tomorrow marker col {}",
+                col
+            );
+            assert!(has_lit(&buf, xs.clone(), 8..16), "icon col {}", col);
+            assert!(has_lit(&buf, xs.clone(), 18..24), "temp col {}", col);
             // Fixture has >= 10% precip probability everywhere -> bar present
             assert!(has_lit(&buf, xs, 24..32), "precip bar col {}", col);
         }
@@ -547,7 +666,7 @@ mod tests {
         info.day_str = "THU";
         info.date_day_str = "3".to_string();
         let weather = WeatherData::test_fixture();
-        let slots = select_8h_forecast_slots(&weather, 14, 25);
+        let slots = select_hourly_forecast_slots(&weather, 14, 25);
         render_frame_96x32(&mut buf, &info, &slots, 0, 0);
 
         // "THU 3" = 3+1+4+1+3 + 3 + 3 = 18px, centered at x=15 -> x=6..24
@@ -567,81 +686,234 @@ mod tests {
     }
 
     #[test]
-    fn test_hour_and_range_labels() {
+    fn test_hour_labels() {
         let weather = WeatherData::test_fixture();
-        let slots = select_8h_forecast_slots(&weather, 14, 25);
-        let chart = &slots[1..];
-        assert_eq!(format_mini_hour_label(&chart[0], false), "3");
-        assert_eq!(format_mini_hour_label(&chart[2], false), "5");
-        assert_eq!(format_mini_hour_label(&chart[3], true), "6-8");
-        assert_eq!(format_mini_hour_label(&chart[4], true), "9-11");
+        let slots = select_hourly_forecast_slots(&weather, 14, 25);
+        let labels: Vec<_> = slots[1..].iter().map(format_mini_hour_label).collect();
+        assert_eq!(
+            labels,
+            ["3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
+        );
+    }
+
+    /// NOW + 10 hourly slots with distinct temperatures/conditions so every column looks different.
+    fn distinct_slots() -> Vec<ForecastSlot> {
+        let mut slots = vec![make_slot("NOW", 8, 15.0, 0, 0.0, 1)];
+        slots.extend((0..10u8).map(|i| {
+            let h = 9 + i;
+            let code = [0, 1, 2, 3, 45, 51, 61, 71, 95, 3][i as usize];
+            make_slot(
+                &h.to_string(),
+                h,
+                -5.0 + 4.0 * i as f32,
+                10 * i,
+                0.3 * i as f32,
+                code,
+            )
+        }));
+        slots
+    }
+
+    /// Renders with the forecast pages at `roll` (and `scroll_tick` = 0, so the wind phase and
+    /// marquees are fixed).
+    fn render_paged(slots: &[ForecastSlot], page: usize, step: u32) -> MatrixBuffer {
+        let mut buf = MatrixBuffer::new(96, 32);
+        render_frame_96x32_paged(
+            &mut buf,
+            &sample_info(),
+            slots,
+            0,
+            0,
+            PageRoll { page, step },
+        );
+        buf
+    }
+
+    fn region_rows(
+        buf: &MatrixBuffer,
+        xs: std::ops::Range<usize>,
+        ys: std::ops::Range<usize>,
+    ) -> Vec<[u8; 3]> {
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .map(|(x, y)| pixel_at(buf, x, y))
+            .collect()
+    }
+
+    /// NOW + the 96x32 selection at 5:01pm: 6pm..11pm, (night skipped) 7am..10am.
+    fn night_skip_slots() -> Vec<ForecastSlot> {
+        let mut slots = distinct_slots();
+        let hours = [18, 19, 20, 21, 22, 23, 7, 8, 9, 10];
+        for (i, &h) in hours.iter().enumerate() {
+            let s = &mut slots[1 + i];
+            s.label = h.to_string().into();
+            s.hour = h;
+            s.forecast.hour = h;
+            s.is_tomorrow = i >= 6;
+            s.forecast.is_tomorrow = i >= 6;
+        }
+        slots
     }
 
     #[test]
-    fn test_wide_range_label_scrolls_and_is_clipped() {
-        let label_rgb = [255, 215, 80];
-        let mut slots = vec![
-            make_slot("NOW", 8, 15.0, 0, 0.0, 1),
-            make_slot("9", 9, 15.0, 0, 0.0, 1),
-            make_slot("10", 10, 15.0, 0, 0.0, 1),
-            make_slot("11", 11, 15.0, 0, 0.0, 1),
-            // "12-2" (2+1+3+1+3+1+3 = 14px) is wider than the 8px box
-            make_slot("12.14", 12, 15.0, 0, 0.0, 1),
-            // "3-5" (11px) is also wider than 8px
-            make_slot("15.17", 15, 15.0, 0, 0.0, 1),
+    fn test_page_roll_timeline() {
+        let r = |page, step| PageRoll { page, step };
+        // Page 1 held for 5 frames, rolling for 2 more; the 3rd roll step is page 2 arriving.
+        let want = [
+            r(0, 0),
+            r(0, 0),
+            r(0, 0),
+            r(0, 0),
+            r(0, 0),
+            r(0, 1),
+            r(0, 2),
+            r(1, 0),
+            r(1, 0),
+            r(1, 0),
+            r(1, 0),
+            r(1, 0),
+            r(1, 1),
+            r(1, 2),
+            r(0, 0),
         ];
-        slots[4].label = "12.14".into();
+        for (t, &w) in want.iter().enumerate() {
+            assert_eq!(page_roll(t as u32), w, "tick {}", t);
+        }
+        // Ticks wrapping around u32 never overflow.
+        let _ = page_roll(u32::MAX);
+    }
 
-        let render = |scroll: u32| {
-            let mut buf = MatrixBuffer::new(96, 32);
-            render_frame_96x32(&mut buf, &sample_info(), &slots, 0, scroll);
-            buf
-        };
-        let label_row = |buf: &MatrixBuffer, col: usize| -> Vec<[u8; 3]> {
-            col_box(col)
-                .flat_map(|x| (0..6).map(move |y| (x, y)))
-                .map(|(x, y)| pixel_at(buf, x, y))
-                .collect()
-        };
+    #[test]
+    fn test_roll_completes_over_3_frames_scaled_to_band_height() {
+        assert_eq!(PAGE_ROLL_TICKS, 3);
+        for &(y0, y1) in ROW_BANDS.iter() {
+            let h = y1 - y0;
+            let offs: Vec<_> = (0..=PAGE_ROLL_TICKS)
+                .map(|s| roll_offset_px(h, s))
+                .collect();
+            assert_eq!(offs[0], 0);
+            assert_eq!(
+                offs[PAGE_ROLL_TICKS as usize], h,
+                "band {}..{} done in 3 frames",
+                y0, y1
+            );
+            // Evenly spread: every frame moves, per-frame steps differ by at most 1px.
+            let steps: Vec<_> = offs.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(steps.iter().all(|&d| d > 0), "{:?}", steps);
+            assert!(steps.iter().max().unwrap() - steps.iter().min().unwrap() <= 1);
+        }
+        // Taller bands move faster: 10px icon band vs 6px temperature band.
+        assert!(roll_offset_px(10, 1) > roll_offset_px(6, 1));
+    }
 
-        let held = render(0);
-        let scrolled = render(MARQUEE_HOLD_TICKS as u32 + 3);
-        assert_eq!(
-            label_row(&held, 3),
-            label_row(&render(1), 3),
-            "label holds before scrolling"
-        );
-        assert_ne!(
-            label_row(&held, 3),
-            label_row(&scrolled, 3),
-            "label scrolls after hold"
-        );
+    #[test]
+    fn test_pages_show_5_columns_in_place() {
+        for slots in [distinct_slots(), night_skip_slots()] {
+            let chart = &slots[1..];
+            for page in 0..PAGE_COUNT {
+                let buf = render_paged(&slots, page, 0);
+                for c in 0..PAGE_COLS {
+                    let j = page * PAGE_COLS + c;
+                    let mut want = MatrixBuffer::new(96, 32);
+                    draw_forecast_column(&mut want, chart.get(j), col_box(c).start as i32, 0, 0);
+                    assert_eq!(
+                        region_rows(&buf, col_box(c), 0..32),
+                        region_rows(&want, col_box(c), 0..32),
+                        "page {} col {}",
+                        page,
+                        c
+                    );
+                }
+            }
+            // No blank columns: page 2's 5th column holds hour 10.
+            assert!(has_lit(&render_paged(&slots, 1, 0), col_box(4), 8..16));
+        }
+    }
 
-        // Clipping: label pixels never spill into the gaps on either side of the box.
-        for scroll in 0..40 {
-            let buf = render(scroll);
-            for gap_x in [51 + 3 * 9, 51 + 4 * 9, 51 + 5 * 9 - 0] {
-                if gap_x < 96 {
-                    for y in 0..6 {
-                        assert_ne!(
-                            pixel_at(&buf, gap_x, y),
-                            label_rgb,
-                            "scroll {} gap x {}",
-                            scroll,
-                            gap_x
-                        );
+    #[test]
+    fn test_bands_roll_down_in_place_clipped() {
+        for slots in [distinct_slots(), night_skip_slots()] {
+            for page in 0..PAGE_COUNT {
+                let cur = render_paged(&slots, page, 0);
+                let next = render_paged(&slots, (page + 1) % PAGE_COUNT, 0);
+                for step in 1..PAGE_ROLL_TICKS {
+                    let buf = render_paged(&slots, page, step);
+                    for &(y0, y1) in ROW_BANDS.iter() {
+                        let h = y1 - y0;
+                        let off = roll_offset_px(h, step);
+                        for y in y0..y1 {
+                            // Current page shifted down by `off`; the next page's bottom `off`
+                            // rows fill the top. Nothing crosses into another band.
+                            let (src, sy) = if y - y0 >= off {
+                                (&cur, y - off)
+                            } else {
+                                (&next, y - off + h)
+                            };
+                            assert_eq!(
+                                region_rows(&buf, 49..96, y as usize..y as usize + 1),
+                                region_rows(src, 49..96, sy as usize..sy as usize + 1),
+                                "page {} step {} y {}",
+                                page,
+                                step,
+                                y
+                            );
+                        }
                     }
                 }
             }
         }
+    }
 
-        // Cycle wraps back to the start.
-        let w = text_width("12-2");
-        let cycle = (MARQUEE_HOLD_TICKS + w + MARQUEE_GAP) as u32;
-        assert_eq!(label_row(&render(cycle), 3), label_row(&held, 3));
+    #[test]
+    fn test_frames_follow_page_roll() {
+        let slots = distinct_slots();
+        let period = PAGE_HOLD_TICKS + PAGE_ROLL_TICKS - 1;
+        for t in 0..2 * period * PAGE_COUNT as u32 {
+            let mut buf = MatrixBuffer::new(96, 32);
+            render_frame_96x32(&mut buf, &sample_info(), &slots, 0, t);
+            let mut want = MatrixBuffer::new(96, 32);
+            render_frame_96x32_paged(&mut want, &sample_info(), &slots, 0, t, page_roll(t));
+            assert_eq!(buf.pixels, want.pixels, "tick {}", t);
+        }
+    }
 
-        // Short hourly labels don't move.
-        assert_eq!(label_row(&held, 0), label_row(&scrolled, 0));
+    #[test]
+    fn test_tomorrow_marker_line() {
+        let slots = night_skip_slots();
+        let marker_rgb = [255, 215, 80];
+        // 7am tomorrow (slot 6) is page 2, column 1: full 8x1 line on the top row, nothing on the
+        // row below it or in the gaps beside it.
+        let buf = render_paged(&slots, 1, 0);
+        for x in col_box(1) {
+            assert_eq!(pixel_at(&buf, x, 0), marker_rgb, "marker x {}", x);
+            assert_eq!(pixel_at(&buf, x, 1), [0, 0, 0], "below marker x {}", x);
+        }
+        assert_eq!(pixel_at(&buf, col_gap(1), 0), [0, 0, 0]);
+        assert_eq!(pixel_at(&buf, col_box(1).end, 0), [0, 0, 0]);
+        // 11pm (page 2, column 0) is today: no marker.
+        assert!(!has_lit(&buf, col_box(0), 0..2));
+
+        // Page 1: today's hours, no markers.
+        let buf = render_paged(&slots, 0, 0);
+        assert!(!has_lit(&buf, col_box(0), 0..2));
+        assert!(!has_lit(&buf, col_box(1), 0..2));
+    }
+
+    #[test]
+    fn test_info_panel_and_divider_stay_put_while_rolling() {
+        for slots in [distinct_slots(), night_skip_slots()] {
+            let mut start = MatrixBuffer::new(96, 32);
+            render_frame_96x32(&mut start, &sample_info(), &slots, 0, 0);
+            for t in 0..2 * (PAGE_HOLD_TICKS + PAGE_ROLL_TICKS) * PAGE_COUNT as u32 {
+                let mut buf = MatrixBuffer::new(96, 32);
+                render_frame_96x32(&mut buf, &sample_info(), &slots, 0, t);
+                assert_eq!(
+                    region_rows(&buf, 0..49, 0..32),
+                    region_rows(&start, 0..49, 0..32),
+                    "tick {}",
+                    t
+                );
+            }
+        }
     }
 
     #[test]
@@ -695,17 +967,17 @@ mod tests {
         // Column 1: "-12" stays inside its box
         let neg_tc = temp_color(-12.0);
         let neg_rgb = [neg_tc.r(), neg_tc.g(), neg_tc.b()];
-        assert!(has_color(&buf, col_box(1), 15..21, neg_rgb));
-        for y in 15..21 {
-            assert_eq!(pixel_at(&buf, 51 + 9, y), [0, 0, 0]);
-            assert_eq!(pixel_at(&buf, 51 + 18, y), [0, 0, 0]);
+        assert!(has_color(&buf, col_box(1), 18..24, neg_rgb));
+        for y in 18..24 {
+            assert_eq!(pixel_at(&buf, col_gap(1), y), [0, 0, 0]);
+            assert_eq!(pixel_at(&buf, col_gap(2), y), [0, 0, 0]);
         }
 
         // Column 2: single-digit "7" (3px) centered at box x+2..x+4
         let tc7 = temp_color(7.0);
         let rgb7 = [tc7.r(), tc7.g(), tc7.b()];
-        assert!(has_color(&buf, (bx + 2)..(bx + 5), 15..21, rgb7));
-        assert!(!has_color(&buf, bx..(bx + 2), 15..21, rgb7));
+        assert!(has_color(&buf, (bx + 2)..(bx + 5), 18..24, rgb7));
+        assert!(!has_color(&buf, bx..(bx + 2), 18..24, rgb7));
     }
 
     #[test]
@@ -717,8 +989,8 @@ mod tests {
 
         let mut buf = MatrixBuffer::new(96, 32);
         render_frame_96x32(&mut buf, &sample_info(), &slots, 0, 0);
-        // 100% / 3mm -> full 8x8 bar centered in the middle column (x 37..44, y 24..31)
-        for x in 37..45 {
+        // 100% / 3mm -> full 8x8 bar centered in the middle column (x 36..43, y 24..31)
+        for x in 36..44 {
             for y in 24..32 {
                 let px = pixel_at(&buf, x, y);
                 assert!(
@@ -730,13 +1002,13 @@ mod tests {
                 );
             }
         }
-        assert!(has_color(&buf, 32..50, 24..29, wind_rgb));
+        assert!(has_color(&buf, 32..48, 24..29, wind_rgb));
         assert!(
-            !has_color(&buf, 32..37, 24..32, bar_rgb),
+            !has_color(&buf, 32..36, 24..32, bar_rgb),
             "bar no wider than 8px"
         );
         assert!(
-            !has_color(&buf, 45..50, 24..32, bar_rgb),
+            !has_color(&buf, 44..48, 24..32, bar_rgb),
             "bar no wider than 8px"
         );
 
@@ -744,8 +1016,8 @@ mod tests {
         slots[0] = make_slot("NOW", 14, 15.0, 0, 0.0, 1);
         let mut buf = MatrixBuffer::new(96, 32);
         render_frame_96x32(&mut buf, &sample_info(), &slots, 0, 0);
-        assert!(!has_color(&buf, 32..50, 24..32, bar_rgb));
-        assert!(has_color(&buf, 32..50, 24..29, wind_rgb));
+        assert!(!has_color(&buf, 32..48, 24..32, bar_rgb));
+        assert!(has_color(&buf, 32..48, 24..29, wind_rgb));
     }
 
     #[test]
@@ -754,9 +1026,17 @@ mod tests {
         let slots: Vec<_> = (14..20)
             .map(|h| make_slot(&h.to_string(), h, 15.0, 0, 0.0, 1))
             .collect();
-        let wind_px = |scroll: u32| -> Vec<bool> {
+        // Page held still so only the wind phase (driven by `scroll_tick`) changes.
+        let wind_px = |scroll_tick: u32| -> Vec<bool> {
             let mut buf = MatrixBuffer::new(96, 32);
-            render_frame_96x32(&mut buf, &sample_info(), &slots, 0, scroll);
+            render_frame_96x32_paged(
+                &mut buf,
+                &sample_info(),
+                &slots,
+                0,
+                scroll_tick,
+                PageRoll { page: 0, step: 0 },
+            );
             col_box(0)
                 .flat_map(|x| (24..32).map(move |y| (x, y)))
                 .map(|(x, y)| pixel_at(&buf, x, y) == wind_rgb)

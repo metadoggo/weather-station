@@ -51,6 +51,12 @@ pub const UUID_NOTIFY_CHAR: &str = "0000fa03-0000-1000-8000-00805f9b34fb";
 /// Delay in milliseconds between consecutive BLE chunk writes to avoid controller buffer overrun
 pub const BLE_CHUNK_DELAY_MS: u64 = 4;
 
+/// Minimum time between animation frames sent to the panel. The station can blast a frame in
+/// ~100ms, but the iPixel only displays about one PNG frame per second: at 500ms it silently drops
+/// every other frame (scroll jumps 2px, 3-step rain loops play backwards). Each frame is exactly
+/// one animation step / 1px of scroll, so lowering this speeds motion up if the panel keeps up.
+pub const FRAME_INTERVAL_MS: u64 = 1000;
+
 // =============================================================================
 // HUMAN PRESENCE SENSOR (HLK-LD2420 mmWave Radar)
 // =============================================================================

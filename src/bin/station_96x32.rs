@@ -12,12 +12,14 @@ use log::*;
 use weather_station::ble::{run_ble_central_task, BleBridge, BleCommand};
 use weather_station::config::station_96x32::{MATRIX_HEIGHT, MATRIX_WIDTH};
 use weather_station::config::{
-    ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD, WEATHER_REFRESH_SECS,
+    FRAME_INTERVAL_MS, ONBOARD_RGB_BRIGHTNESS_PCT, RADAR_OFF_DELAY_SECS, RADAR_UART_BAUD,
+    WEATHER_REFRESH_SECS,
 };
 use weather_station::services::{
-    fallback_utc_offset, fetch_weather, get_daylight_phase, local_day_for_epoch, get_next_sun_event, BackendSyncService, ConfigStore,
-    DaylightPhase, ExponentialBackoff, NetworkActivityController, PresenceSnapshot, RadarService,
-    RgbLedDriver, WeatherData, spawn_setup_button_task,
+    fallback_utc_offset, fetch_weather, get_daylight_phase, get_next_sun_event,
+    local_day_for_epoch, spawn_setup_button_task, BackendSyncService, ConfigStore, DaylightPhase,
+    ExponentialBackoff, NetworkActivityController, PresenceSnapshot, RadarService, RgbLedDriver,
+    WeatherData,
 };
 use weather_station::weather::{
     render_adaptive, render_setup_screen, CurrentInfo, DisplayStyle, MatrixBuffer,
@@ -58,6 +60,9 @@ fn get_local_time_and_date(
 
     (day_str, date_day_str, date_mon_str, time_str, hour, sec)
 }
+
+/// Longest the main loop waits for the previous frame to reach the panel before rendering anyway.
+const FRAME_WAIT_MAX_MS: u64 = 3000;
 
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
@@ -263,6 +268,14 @@ fn main() -> anyhow::Result<()> {
     let mut last_frame_pixels = Vec::new();
 
     let mut second_counter: u32 = 0;
+    // Animation/scroll step: advances only once the previous frame has reached the panel.
+    let mut anim_tick: u32 = 0;
+    // When the current animation step was rendered; the next one waits `FRAME_INTERVAL_MS`.
+    let mut last_anim_step: Option<std::time::Instant> = None;
+    // Frame-delivery counters at the last heartbeat, and main-loop waits since then.
+    let mut last_frame_stats = bridge.frame_stats();
+    let mut frame_wait_timeouts: u32 = 0;
+    let mut last_frame_stats_time = std::time::Instant::now();
     let mut last_minute: i32 = -1;
     let mut last_brightness: Option<u8> = None;
     let mut last_power: Option<bool> = None;
@@ -296,6 +309,7 @@ fn main() -> anyhow::Result<()> {
             last_frame_pixels.clear();
             last_frame_sent_time = None;
             second_counter = 0;
+            anim_tick = 0;
         }
 
         let (utc_offset, current_weather) = {
@@ -431,8 +445,10 @@ fn main() -> anyhow::Result<()> {
             if is_presence_active {
                 info!("🎯 Presence detected: restarting screen rotation and network activity");
                 second_counter = 0;
+                anim_tick = 0;
                 last_frame_pixels.clear();
                 last_frame_sent_time = None;
+                last_anim_step = None;
                 network_controller.restart_network();
             } else {
                 info!("🚶 Presence is NONE: disabling screen rotation and all network activity");
@@ -470,6 +486,7 @@ fn main() -> anyhow::Result<()> {
                     let _ = bridge.send_command(BleCommand::SetBrightness(target_brightness));
                     last_frame_pixels.clear(); // Force immediate redraw on wake
                     last_frame_sent_time = None;
+                    last_anim_step = None;
                 } else {
                     if !is_presence_active {
                         info!("🚶 No human presence detected. Powering display OFF.");
@@ -508,7 +525,29 @@ fn main() -> anyhow::Result<()> {
         let mut active_style =
             DisplayStyle::from_dimensions(matrix_buffer.width, matrix_buffer.height);
 
-        if is_connected && desired_power {
+        // Wait (bounded) for the previous frame to finish blasting, so every animation step is
+        // shown: if the BLE link is slower than the 500ms tick the frame rate drops, but frames
+        // are never skipped (skipping every other frame of a 3-step loop makes rain fall upwards).
+        // Pace animation steps to what the panel can display (see `FRAME_INTERVAL_MS`). The 50ms
+        // slack keeps a 500ms loop landing on every second tick rather than every third.
+        let mut frame_ready = last_anim_step
+            .map(|t| {
+                t.elapsed() + Duration::from_millis(50) >= Duration::from_millis(FRAME_INTERVAL_MS)
+            })
+            .unwrap_or(true);
+        if frame_ready && is_connected && desired_power {
+            let wait_start = std::time::Instant::now();
+            while bridge.frame_in_flight() && bridge.is_connected() {
+                if wait_start.elapsed() >= Duration::from_millis(FRAME_WAIT_MAX_MS) {
+                    frame_ready = false;
+                    frame_wait_timeouts += 1;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        if is_connected && desired_power && frame_ready {
             if is_ap_active {
                 let st = wifi_mgr.status();
                 render_setup_screen(
@@ -553,6 +592,7 @@ fn main() -> anyhow::Result<()> {
                     current_hour,
                     minute,
                     second_counter,
+                    anim_tick,
                     is_presence_active,
                 );
                 active_screen_name = render_result.screen_or_panel_name;
@@ -575,7 +615,13 @@ fn main() -> anyhow::Result<()> {
                 {
                     last_frame_pixels.clone_from(&matrix_buffer.pixels);
                     last_frame_sent_time = Some(now_instant);
+                    anim_tick = anim_tick.wrapping_add(1);
+                    last_anim_step = Some(now_instant);
                 }
+            } else {
+                // Identical frame (nothing to send): still advance to the next step.
+                anim_tick = anim_tick.wrapping_add(1);
+                last_anim_step = Some(now_instant);
             }
         }
 
@@ -597,6 +643,32 @@ fn main() -> anyhow::Result<()> {
                 target_brightness,
                 if bridge.is_connected() { "CONNECTED" } else { "SCANNING" }
             );
+
+            let fs = bridge.frame_stats();
+            let blasts = fs.blasts.wrapping_sub(last_frame_stats.blasts);
+            let blast_ms = fs
+                .blast_ms_total
+                .wrapping_sub(last_frame_stats.blast_ms_total);
+            let bytes = fs.bytes_total.wrapping_sub(last_frame_stats.bytes_total);
+            let superseded = fs.superseded.wrapping_sub(last_frame_stats.superseded);
+            last_frame_stats = fs;
+            let window_secs = last_frame_stats_time.elapsed().as_secs_f32().max(0.001);
+            last_frame_stats_time = now_instant;
+            if blasts > 0 {
+                info!(
+                    "[BLE Frames] {} sent in {:.0}s (~{:.2} fps) | avg {} ms, {} bytes ({} chunks of {}B) per frame | superseded: {} | wait timeouts: {}",
+                    blasts,
+                    window_secs,
+                    blasts as f32 / window_secs,
+                    blast_ms / blasts,
+                    bytes / blasts,
+                    (bytes / blasts).div_ceil(fs.chunk_size.max(1)),
+                    fs.chunk_size,
+                    superseded,
+                    frame_wait_timeouts,
+                );
+            }
+            frame_wait_timeouts = 0;
         }
 
         if desired_power {

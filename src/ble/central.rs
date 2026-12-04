@@ -1,12 +1,12 @@
 use esp32_nimble::{utilities::BleUuid, uuid128, BLEDevice, BLEScan};
 use esp_idf_svc::hal::task::block_on;
 use log::*;
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, AtomicI16, AtomicI8, AtomicU32, Ordering},
-    mpsc::{Receiver, SyncSender},
+    mpsc::{Receiver, SyncSender, TryRecvError},
     Arc, Mutex,
 };
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::config::*;
@@ -51,6 +51,31 @@ pub struct BleStats {
     pub matrix_height: AtomicU32,
     /// Set once the panel replied to the 0x8001 query with a known LED type.
     pub dimensions_detected: AtomicBool,
+    /// FrameRgb commands successfully queued by `send_command` (wrapping).
+    pub frames_queued: AtomicU32,
+    /// Value of `frames_queued` the worker last saw with nothing left to send: every frame
+    /// queued up to it has been sent or superseded. Equal to `frames_queued` = no frame in flight.
+    pub frames_idle_seq: AtomicU32,
+    /// FrameRgb frames fully written to the panel.
+    pub frame_blasts: AtomicU32,
+    /// Total time spent encoding + writing those frames, in ms.
+    pub frame_blast_ms_total: AtomicU32,
+    /// Total packet bytes of those frames.
+    pub frame_bytes_total: AtomicU32,
+    /// Queued frames dropped unsent because a newer frame (or a power-off) replaced them.
+    pub frames_superseded: AtomicU32,
+    /// GATT chunk size of the current connection (bytes per write).
+    pub chunk_size: AtomicU32,
+}
+
+/// Snapshot of the frame-delivery counters (see `BleBridge::frame_stats`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameStats {
+    pub blasts: u32,
+    pub blast_ms_total: u32,
+    pub bytes_total: u32,
+    pub superseded: u32,
+    pub chunk_size: u32,
 }
 
 impl BleStats {
@@ -68,6 +93,13 @@ impl BleStats {
             matrix_width: AtomicU32::new(default_width),
             matrix_height: AtomicU32::new(default_height),
             dimensions_detected: AtomicBool::new(false),
+            frames_queued: AtomicU32::new(0),
+            frames_idle_seq: AtomicU32::new(0),
+            frame_blasts: AtomicU32::new(0),
+            frame_blast_ms_total: AtomicU32::new(0),
+            frame_bytes_total: AtomicU32::new(0),
+            frames_superseded: AtomicU32::new(0),
+            chunk_size: AtomicU32::new(0),
         }
     }
 }
@@ -113,7 +145,10 @@ impl BleBridge {
                 match self.sender.try_send(BleCommand::SetPower(on)) {
                     Ok(()) => Ok(()),
                     Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                        warn!("BLE queue congested; coalescing SetPower({}) into pending slot", on);
+                        warn!(
+                            "BLE queue congested; coalescing SetPower({}) into pending slot",
+                            on
+                        );
                         self.stats
                             .pending_power
                             .store(if on { 1 } else { 0 }, Ordering::SeqCst);
@@ -128,7 +163,10 @@ impl BleBridge {
                 match self.sender.try_send(BleCommand::SetBrightness(b)) {
                     Ok(()) => Ok(()),
                     Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                        warn!("BLE queue congested; coalescing SetBrightness({}%) into pending slot", b);
+                        warn!(
+                            "BLE queue congested; coalescing SetBrightness({}%) into pending slot",
+                            b
+                        );
                         self.stats
                             .pending_brightness
                             .store(b.min(100) as i16, Ordering::SeqCst);
@@ -138,9 +176,15 @@ impl BleBridge {
                 }
             }
             _ => {
+                let is_frame = matches!(cmd, BleCommand::FrameRgb { .. });
                 let res = self.sender.try_send(cmd);
-                if let Err(ref e) = res {
-                    debug!("BLE frame dropped (newer frame queued): {:?}", e);
+                match res {
+                    // Counted after queueing, so the worker can never mark this frame done early.
+                    Ok(()) if is_frame => {
+                        self.stats.frames_queued.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(ref e) => debug!("BLE frame dropped (queue full): {:?}", e),
+                    _ => {}
                 }
                 res
             }
@@ -153,6 +197,24 @@ impl BleBridge {
 
     pub fn connection_epoch(&self) -> u32 {
         self.stats.connection_epoch.load(Ordering::Relaxed)
+    }
+
+    /// True while a queued frame has not yet been fully written to the panel (or superseded).
+    /// The main loop waits for this to clear before rendering the next animation step, so steps
+    /// are never silently skipped (a 3-frame loop missing every other frame plays backwards).
+    pub fn frame_in_flight(&self) -> bool {
+        self.stats.frames_queued.load(Ordering::SeqCst)
+            != self.stats.frames_idle_seq.load(Ordering::SeqCst)
+    }
+
+    pub fn frame_stats(&self) -> FrameStats {
+        FrameStats {
+            blasts: self.stats.frame_blasts.load(Ordering::Relaxed),
+            blast_ms_total: self.stats.frame_blast_ms_total.load(Ordering::Relaxed),
+            bytes_total: self.stats.frame_bytes_total.load(Ordering::Relaxed),
+            superseded: self.stats.frames_superseded.load(Ordering::Relaxed),
+            chunk_size: self.stats.chunk_size.load(Ordering::Relaxed),
+        }
     }
 
     pub fn matrix_dimensions(&self) -> (usize, usize) {
@@ -253,13 +315,19 @@ pub fn run_ble_central_task(
                 if pinned_addr.is_some() {
                     pinned_missing_scans = pinned_missing_scans.saturating_add(1);
                 }
-                warn!("Scan completed with no matching iPixel devices found. Retrying in {}s...", scan_retry_secs);
+                warn!(
+                    "Scan completed with no matching iPixel devices found. Retrying in {}s...",
+                    scan_retry_secs
+                );
                 std::thread::sleep(Duration::from_secs(scan_retry_secs));
                 scan_retry_secs = (scan_retry_secs * 2).min(12);
                 continue;
             }
             Err(e) => {
-                error!("BLE scan error: {:?}. Retrying in {}s...", e, scan_retry_secs);
+                error!(
+                    "BLE scan error: {:?}. Retrying in {}s...",
+                    e, scan_retry_secs
+                );
                 std::thread::sleep(Duration::from_secs(scan_retry_secs));
                 scan_retry_secs = (scan_retry_secs * 2).min(12);
                 continue;
@@ -335,6 +403,7 @@ pub fn run_ble_central_task(
                 "Negotiated BLE MTU: {} -> Using GATT chunk size: {} bytes",
                 negotiated_mtu, chunk_size
             );
+            stats.chunk_size.store(chunk_size as u32, Ordering::Relaxed);
 
             // Find write and notify characteristics across discovered services
             let mut write_char_opt = None;
@@ -457,6 +526,9 @@ pub fn run_ble_central_task(
                             _ => false,
                         };
                         if stale {
+                            if matches!(c, BleCommand::FrameRgb { .. }) {
+                                stats.frames_superseded.fetch_add(1, Ordering::Relaxed);
+                            }
                             dropped += 1;
                         } else {
                             backlog.push_back(c);
@@ -476,7 +548,21 @@ pub fn run_ble_central_task(
                 let mut cmd = if let Some(next) = backlog.pop_front() {
                     next
                 } else {
-                    match rx.recv_timeout(Duration::from_millis(200)) {
+                    // Nothing in the backlog and the previous command is finished. If rx is also
+                    // empty, every frame counted in `q` (loaded first: frames are counted only
+                    // after being queued) has been sent or superseded, so none is in flight.
+                    let q = stats.frames_queued.load(Ordering::SeqCst);
+                    let polled = match rx.try_recv() {
+                        Ok(c) => Ok(c),
+                        Err(TryRecvError::Empty) => {
+                            stats.frames_idle_seq.store(q, Ordering::SeqCst);
+                            rx.recv_timeout(Duration::from_millis(200))
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                        }
+                    };
+                    match polled {
                         Ok(c) => c,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if !stats.is_connected.load(Ordering::Relaxed) {
@@ -499,18 +585,23 @@ pub fn run_ble_central_task(
                 if matches!(cmd, BleCommand::FrameRgb { .. }) {
                     while matches!(backlog.front(), Some(BleCommand::FrameRgb { .. })) {
                         cmd = backlog.pop_front().unwrap();
+                        stats.frames_superseded.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 if matches!(cmd, BleCommand::FrameRgb { .. }) && backlog.is_empty() {
                     while let Ok(newer) = rx.try_recv() {
                         if matches!(newer, BleCommand::FrameRgb { .. }) {
                             cmd = newer;
+                            stats.frames_superseded.fetch_add(1, Ordering::Relaxed);
                         } else {
                             backlog.push_back(newer);
                             break;
                         }
                     }
                 }
+
+                let is_frame = matches!(cmd, BleCommand::FrameRgb { .. });
+                let blast_start = std::time::Instant::now();
 
                 // Convert command into outgoing packet bytes
                 let packet_to_blast = match cmd {
@@ -524,7 +615,10 @@ pub fn run_ble_central_task(
                                 anyhow::bail!("SetPower(true) write failed: {:?}", e);
                             }
                             esp_idf_svc::hal::delay::FreeRtos::delay_ms(150);
-                            if let Err(e) = write_char.write_value(&make_diy_mode_cmd(true), false).await {
+                            if let Err(e) = write_char
+                                .write_value(&make_diy_mode_cmd(true), false)
+                                .await
+                            {
                                 warn!("DIY mode re-enable on wake failed: {:?}", e);
                                 diy_mode_active = false;
                             } else {
@@ -628,7 +722,10 @@ pub fn run_ble_central_task(
                                 if retries > 5 {
                                     // Abort immediately and reconnect rather than sending a truncated PNG frame
                                     // that freezes the iPixel controller's packet parser.
-                                    anyhow::bail!("Failed to write GATT chunk after 5 retries: {:?}", e);
+                                    anyhow::bail!(
+                                        "Failed to write GATT chunk after 5 retries: {:?}",
+                                        e
+                                    );
                                 }
                                 esp_idf_svc::hal::delay::FreeRtos::delay_ms(5);
                             }
@@ -642,6 +739,15 @@ pub fn run_ble_central_task(
 
                 stats.frames_sent.fetch_add(1, Ordering::Relaxed);
                 stats.chunks_sent.fetch_add(chunk_count, Ordering::Relaxed);
+                if is_frame {
+                    stats.frame_blasts.fetch_add(1, Ordering::Relaxed);
+                    stats
+                        .frame_blast_ms_total
+                        .fetch_add(blast_start.elapsed().as_millis() as u32, Ordering::Relaxed);
+                    stats
+                        .frame_bytes_total
+                        .fetch_add(total_bytes as u32, Ordering::Relaxed);
+                }
                 stats
                     .bytes_sent_kb
                     .fetch_add((total_bytes / 1024).max(1) as u32, Ordering::Relaxed);
